@@ -660,12 +660,14 @@ void KitView::drawDrum (juce::Graphics& g, const Piece& p, float glow, bool sel)
         for (float side : { -1.0f, 1.0f })
         {
             const juce::Point<float> handle (p.c.x + side * p.rx * 1.25f, p.c.y - p.ry * 2.2f), tip (p.c.x + side * p.rx * 0.15f, p.c.y + p.ry * 0.2f);
-            g.setColour (juce::Colour (0xff2a2a2a));
-            g.drawLine ({ handle, handle + (tip - handle) * 0.55f }, 6.0f);
-            g.setColour (juce::Colour (0xffd8d8d4).withAlpha (0.8f));
             const auto from = handle + (tip - handle) * 0.55f;
-            for (int k = -4; k <= 4; ++k)
-                g.drawLine ({ from, tip + juce::Point<float> ((float) k * 5.0f * side, (float) k * 2.0f) }, 1.0f);
+            g.setColour (juce::Colour (0xffa07a48));                       // wooden handle
+            g.drawLine ({ handle, from }, 10.0f);
+            g.setColour (juce::Colour (0xff1a1a1a));                       // its rubber grip end
+            g.drawLine ({ handle, handle + (tip - handle) * 0.12f }, 12.0f);
+            g.setColour (juce::Colour (0xffe8e8e4));                       // the wire fan
+            for (int k = -5; k <= 5; ++k)
+                g.drawLine ({ from, tip + juce::Point<float> ((float) k * 7.0f * side, (float) k * 2.5f) }, 2.0f);
         }
     }
     if (sel)

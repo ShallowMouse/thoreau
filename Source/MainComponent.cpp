@@ -492,6 +492,9 @@ void MainComponent::showPage (Page p)
     padPanel.setVisible (kit);
     triggersPanel.setVisible (trig);
     mixPanel.setVisible (p == Page::mix);
+    voice.setVisible (kit);
+    kitPanel.setVisible (kit);
+    resized();
     if (p == Page::mix) mixPanel.refresh();
     (kit ? pageKit : pat ? pagePatterns : trig ? pageTriggers : pageMix).setToggleState (true, juce::dontSendNotification);
     props.getUserSettings()->setValue ("page", (int) p);
@@ -900,7 +903,8 @@ void MainComponent::resized()
     modeSong.setBounds (h.removeFromLeft (68).reduced (2, 8));
 
     auto body = r.reduced (12, 8);
-    auto bottom = body.removeFromBottom (170);
+    // the drum and kit panels: the KIT page's (the other pages have the room)
+    auto bottom = page == Page::kit ? body.removeFromBottom (170) : juce::Rectangle<int>();
     pageTabsArea = body.removeFromTop (34);
     {
         auto t = pageTabsArea.withTrimmedBottom (6);

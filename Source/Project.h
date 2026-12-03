@@ -23,7 +23,8 @@ struct TrackSettings
 {
     std::atomic<float> tune { 0.0f }, decay { 0.5f }, tone { 0.5f }, snap { 0.5f };
     std::atomic<float> levelDb { 0.0f }, pan { 0.0f };
-    std::atomic<bool> mute { false }, solo { false };
+    std::atomic<bool> mute { false }, solo { false };         // the pattern row's: the drum doesn't play
+    std::atomic<bool> mixMute { false }, mixSolo { false };   // the MIX page's: the mix out only (levelDb and pan are its too)
     std::atomic<int> midiNote { 36 };
     std::atomic<int> pieceKit { -1 };                   // play this drum from another kit (-1 = the project's kit)
     std::atomic<const Sample*> sample { nullptr };      // owned by the Project's SampleStore
@@ -127,6 +128,7 @@ public:
     // The kit: its drums, and its mics and mix bus (KitBus)
     std::atomic<int> kit { 0 };
     std::atomic<float> closeDb { 0.0f }, ohDb { -60.0f }, roomDb { -60.0f }, compAmount { 0.0f }, tapeAmount { 0.0f };
+    std::atomic<bool> ohMute { false }, roomMute { false };       // (the MIX page's overheads and room: the mix out only)
 
     /** Message thread: change kit. Each drum's sound knobs, level, pan and MIDI note go back to
         the kit's, as do the kit knobs. Patterns, mutes / solos and loaded samples stay. */

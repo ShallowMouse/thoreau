@@ -73,6 +73,7 @@ if(THOREAU_BUILD_APP)
         Source/KitPanel.cpp
         Source/KitView.cpp
         Source/PadPanel.cpp
+        Source/MixPanel.cpp
         Source/SettingsPanel.cpp
         Source/Updater.cpp)
 

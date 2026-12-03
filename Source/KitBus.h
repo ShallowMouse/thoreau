@@ -24,7 +24,9 @@ class KitBus
 public:
     KitBus();
 
-    struct Send { float pan = 0, close = 1, oh = 0, room = 0, fx = 0; };
+    struct Send { float pan = 0, close = 1, oh = 0, room = 0, fx = 0, mix = 1; };   // (mix: its fader on the MIX page, 0 = muted)
+    /** The MIX page's overheads and room faders (the mix out only: the stems are the mics). */
+    struct MixLevels { float ohDb = -6, roomDb = -10; bool oh = true, room = true; };
 
     /** Before the audio starts: allocates, builds the room. */
     void prepare (double sampleRate, int maxBlockSize);
@@ -34,7 +36,7 @@ public:
 
     /** Audio thread. tracks: kTracks mono signals (after their level); n <= maxBlockSize.
         Writes the stereo mix and the stems for Hawthorne. */
-    void process (const float* const* tracks, const std::array<Send, kTracks>& sends,
+    void process (const float* const* tracks, const std::array<Send, kTracks>& sends, const MixLevels&,
                   float* mixL, float* mixR, int n) noexcept;
     /** Has overhead and room mics (an acoustic kit; a drum machine has none). */
     static bool hasMics (int kitIndex) { return kitAt (kitIndex).acoustic; }

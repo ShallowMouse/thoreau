@@ -33,7 +33,7 @@ VoicePanel::VoicePanel (DrumEngine& e) : engine (e)
             s.textFromValueFunction = [] (double v) { return juce::String (juce::roundToInt (v * 100)); };
         s.onValueChange = [this, i] { write (i, knobs[(size_t) i].slider.getValue()); };
         s.onDragEnd = [this] { if (onEdited) onEdited(); };
-        addAndMakeVisible (s);
+        if (i < 4) addAndMakeVisible (s);      // (level and pan: the MIX page's, the mix out's only)
     }
     knobs[0].slider.setTooltip ("Pitch, in semitones (double-click: 0)");
     knobs[1].slider.setTooltip ("How long it rings");
@@ -155,8 +155,8 @@ void VoicePanel::resized()
     sampleArea = r.removeFromRight (230);
     knobArea = r;
 
-    const int w = knobArea.getWidth() / 6;
-    for (int i = 0; i < 6; ++i)
+    const int w = knobArea.getWidth() / 4;
+    for (int i = 0; i < 4; ++i)
     {
         auto k = juce::Rectangle<int> (knobArea.getX() + i * w, knobArea.getY() + 16, w, knobArea.getHeight() - 16);
         knobs[(size_t) i].slider.setBounds (k.withSizeKeepingCentre (juce::jmin (w, 84), k.getHeight()));
@@ -194,8 +194,8 @@ void VoicePanel::paint (juce::Graphics& g)
 
     g.setFont (heading (12.0f));
     g.setColour (Pequod::Colours::text);
-    const int w = knobArea.getWidth() / 6;
-    for (int i = 0; i < 6; ++i)
+    const int w = knobArea.getWidth() / 4;
+    for (int i = 0; i < 4; ++i)
         g.drawText (knobs[(size_t) i].label, knobArea.getX() + i * w, knobArea.getY(), w, 16, juce::Justification::centred);
 }
 

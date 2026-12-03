@@ -560,8 +560,12 @@ void DrumEngine::renderChunk (float* const* outputs, int numOutputs, int start, 
 
     //--------------------------------------------------------------------------
     // Voices -> tracks -> the kit's mics and bus -> master
-    bool anySolo = false;
-    for (auto& tr : project.tracks) anySolo = anySolo || tr.solo.load (std::memory_order_relaxed);
+    bool anySolo = false, anyMixSolo = false;
+    for (auto& tr : project.tracks)
+    {
+        anySolo = anySolo || tr.solo.load (std::memory_order_relaxed);
+        anyMixSolo = anyMixSolo || tr.mixSolo.load (std::memory_order_relaxed);
+    }
 
     std::array<const float*, kTracks> trackPtrs {};
     for (int t = 0; t < kTracks; ++t)
@@ -577,11 +581,12 @@ void DrumEngine::renderChunk (float* const* outputs, int numOutputs, int start, 
             d.render (tb, n);
         }
 
+        // the pattern rows' mute / solo: the drum doesn't play (anywhere). Its own output is the
+        // drum as it is - like a close mic or a drum machine's voice out; level and pan are the mix's
         const auto& tr = project.tracks[(size_t) t];
         const bool audible = ! tr.mute.load (std::memory_order_relaxed) && (! anySolo || tr.solo.load (std::memory_order_relaxed));
-        const float level = audible ? juce::Decibels::decibelsToGain (tr.levelDb.load (std::memory_order_relaxed), -59.9f) : 0.0f;
-        if (level > 0.0f) juce::FloatVectorOperations::multiply (tb, level, n);
-        else              juce::FloatVectorOperations::clear (tb, n);
+        if (! audible) juce::FloatVectorOperations::clear (tb, n);
+        const bool inMix = ! tr.mixMute.load (std::memory_order_relaxed) && (! anyMixSolo || tr.mixSolo.load (std::memory_order_relaxed));
 
         float peak = 0.0f;
         for (int i = 0; i < n; ++i) peak = juce::jmax (peak, std::abs (tb[i]));
@@ -591,10 +596,27 @@ void DrumEngine::renderChunk (float* const* outputs, int numOutputs, int start, 
         auto& sd = sends[(size_t) t];
         sd.pan = tr.pan.load (std::memory_order_relaxed);
         sd.close = slot.close; sd.oh = slot.oh; sd.room = slot.room; sd.fx = slot.fx;
+        sd.mix = inMix ? juce::Decibels::decibelsToGain (tr.levelDb.load (std::memory_order_relaxed), -59.9f) : 0.0f;
+        if (peak * sd.mix > mixPeak[(size_t) t].load (std::memory_order_relaxed)) mixPeak[(size_t) t].store (peak * sd.mix, std::memory_order_relaxed);
         trackPtrs[(size_t) t] = tb;
     }
 
-    bus.process (trackPtrs.data(), sends, mixBuf.getWritePointer (0), mixBuf.getWritePointer (1), n);
+    KitBus::MixLevels ml;
+    ml.ohDb = project.ohDb.load (std::memory_order_relaxed);
+    ml.roomDb = project.roomDb.load (std::memory_order_relaxed);
+    ml.oh = ! project.ohMute.load (std::memory_order_relaxed);
+    ml.room = ! project.roomMute.load (std::memory_order_relaxed);
+    bus.process (trackPtrs.data(), sends, ml, mixBuf.getWritePointer (0), mixBuf.getWritePointer (1), n);
+    {
+        auto stemPeak = [n] (const float* a, const float* b)
+        {
+            const auto ra = juce::FloatVectorOperations::findMinAndMax (a, n), rb = juce::FloatVectorOperations::findMinAndMax (b, n);
+            return juce::jmax (-ra.getStart(), ra.getEnd(), -rb.getStart(), rb.getEnd());
+        };
+        const float o = stemPeak (bus.overheadStem (0), bus.overheadStem (1)), r = stemPeak (bus.roomStem (0), bus.roomStem (1));
+        if (o > ohPeak.load (std::memory_order_relaxed)) ohPeak.store (o, std::memory_order_relaxed);
+        if (r > roomPeak.load (std::memory_order_relaxed)) roomPeak.store (r, std::memory_order_relaxed);
+    }
 
     // Master: level, then a soft knee above -6 dBFS so a pile-up never clips harshly.
     const float master = juce::Decibels::decibelsToGain (project.masterDb.load (std::memory_order_relaxed), -59.9f);

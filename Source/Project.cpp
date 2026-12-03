@@ -127,6 +127,8 @@ void Project::resetToDefault()
     {
         tracks[(size_t) t].mute = false;
         tracks[(size_t) t].solo = false;
+        tracks[(size_t) t].mixMute = false;
+        tracks[(size_t) t].mixSolo = false;
         clearSample (t);
     }
     for (auto& p : patterns) { p.clear(); p.length = 16; p.stepsPerBeat = 4; }
@@ -154,6 +156,8 @@ std::unique_ptr<juce::XmlElement> Project::toXml() const
     root->setAttribute ("closeDb", (double) closeDb.load());
     root->setAttribute ("ohDb", (double) ohDb.load());
     root->setAttribute ("roomDb", (double) roomDb.load());
+    root->setAttribute ("ohMute", ohMute.load());
+    root->setAttribute ("roomMute", roomMute.load());
     root->setAttribute ("comp", (double) compAmount.load());
     root->setAttribute ("tape", (double) tapeAmount.load());
     root->setAttribute ("bpm", bpm.load());
@@ -176,6 +180,8 @@ std::unique_ptr<juce::XmlElement> Project::toXml() const
         e->setAttribute ("pan", (double) tr.pan.load());
         e->setAttribute ("mute", tr.mute.load());
         e->setAttribute ("solo", tr.solo.load());
+        e->setAttribute ("mixMute", tr.mixMute.load());
+        e->setAttribute ("mixSolo", tr.mixSolo.load());
         e->setAttribute ("note", tr.midiNote.load());
         if (tr.pieceKit.load() >= 0) e->setAttribute ("from", kitAt (tr.pieceKit.load()).name);
         const auto f = getSampleFile (t);
@@ -251,6 +257,8 @@ bool Project::fromXml (const juce::XmlElement& root, juce::String& error)
     closeDb    = (float) juce::jlimit (-60.0, 12.0, root.getDoubleAttribute ("closeDb", closeDb.load()));
     ohDb       = (float) juce::jlimit (-60.0, 12.0, root.getDoubleAttribute ("ohDb", ohDb.load()));
     roomDb     = (float) juce::jlimit (-60.0, 12.0, root.getDoubleAttribute ("roomDb", roomDb.load()));
+    ohMute     = root.getBoolAttribute ("ohMute", false);
+    roomMute   = root.getBoolAttribute ("roomMute", false);
     compAmount = (float) juce::jlimit (0.0, 1.0, root.getDoubleAttribute ("comp", compAmount.load()));
     tapeAmount = (float) juce::jlimit (0.0, 1.0, root.getDoubleAttribute ("tape", tapeAmount.load()));
 
@@ -275,6 +283,8 @@ bool Project::fromXml (const juce::XmlElement& root, juce::String& error)
             tr.pan   = (float) juce::jlimit (-1.0, 1.0, e->getDoubleAttribute ("pan", tr.pan.load()));
             tr.mute  = e->getBoolAttribute ("mute", false);
             tr.solo  = e->getBoolAttribute ("solo", false);
+            tr.mixMute = e->getBoolAttribute ("mixMute", false);
+            tr.mixSolo = e->getBoolAttribute ("mixSolo", false);
             tr.midiNote = juce::jlimit (0, 127, e->getIntAttribute ("note", tr.midiNote.load()));
             tr.pieceKit = e->hasAttribute ("from") ? findKit (e->getStringAttribute ("from"), -1) : -1;
             const auto path = e->getStringAttribute ("sample");

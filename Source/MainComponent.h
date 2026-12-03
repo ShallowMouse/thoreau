@@ -11,6 +11,7 @@
 #include "KitPanel.h"
 #include "KitView.h"
 #include "PadPanel.h"
+#include "MixPanel.h"
 #include "Updater.h"
 #include "NearestTooltips.h"
 
@@ -118,11 +119,12 @@ private:
     KitView kitView { engine };
     PadPanel padPanel { engine };
     TriggersPanel triggersPanel { engine };
+    MixPanel mixPanel { engine };
 
     // the pages: the kit (play it, set up an e-kit), the patterns (the sequencer), the audio triggers
-    enum class Page { kit, patterns, triggers };
+    enum class Page { kit, patterns, triggers, mix };
     Page page = Page::kit;
-    juce::TextButton pageKit { "KIT" }, pagePatterns { "PATTERNS" }, pageTriggers { "TRIGGERS" };
+    juce::TextButton pageKit { "KIT" }, pagePatterns { "PATTERNS" }, pageTriggers { "TRIGGERS" }, pageMix { "MIX" };
     juce::Rectangle<int> pageTabsArea;
     void showPage (Page);
     void selectTrack (int t);

@@ -159,7 +159,7 @@ MainComponent::MainComponent()
     masterKnob.setSkewFactorFromMidPoint (-6.0);
     masterKnob.setDoubleClickReturnValue (true, 0.0);
     masterKnob.setTooltip ("Master level");
-    masterKnob.onValueChange = [this] { project.masterDb = (float) masterKnob.getValue(); repaint (masterLabelArea); };
+    masterKnob.onValueChange = [this] { project.masterDb = (float) masterKnob.getValue(); repaint (masterLabelArea); if (mixPanel.isVisible()) mixPanel.refresh(); };
     masterKnob.onDragEnd = [this] { projectEdited(); };
     addAndMakeVisible (swingKnob);
     addAndMakeVisible (masterKnob);
@@ -235,11 +235,13 @@ MainComponent::MainComponent()
     padPanel.onEdited = [this] { savePads(); kitView.repaint(); };
     padPanel.onMessage = [this] (const juce::String& m) { message (m); };
     triggersPanel.onEdited = [this] { projectEdited(); };
+    mixPanel.onEdited = [this] { projectEdited(); };
+    mixPanel.onMasterChanged = [this] { masterKnob.setValue (project.masterDb.load(), juce::dontSendNotification); };
     // the e-kit set-up is FULLER's (your kit's), not the song's
     if (auto x = s->getXmlValue ("padTriggers")) project.pads.fromXml (*x);
     {
         int n = 0;
-        for (auto* b : { &pageKit, &pagePatterns, &pageTriggers })
+        for (auto* b : { &pageKit, &pagePatterns, &pageTriggers, &pageMix })
         {
             b->setClickingTogglesState (true);
             b->setRadioGroupId (7);
@@ -250,6 +252,7 @@ MainComponent::MainComponent()
         pageKit.setTooltip ("The kit: play it, see every hit, set up an e-kit or pads");
         pagePatterns.setTooltip ("The patterns and the song: FULLER's sequencer");
         pageTriggers.setTooltip ("Audio triggers: recorded drums in, FULLER's drums out");
+        pageMix.setTooltip ("The mix out: each drum's level, pan, mute and solo, the overheads and room (the drums' own outputs stay as they are)");
     }
     grid.onEdited = [this] { projectEdited(); refreshPatternBar(); };
     voice.onEdited = [this] { projectEdited(); grid.repaint(); };
@@ -259,7 +262,7 @@ MainComponent::MainComponent()
     kitPanel.onKitChanged = [this]
     {
         voice.refresh(); grid.repaint(); refreshPatternBar();
-        kitView.refresh(); padPanel.refresh(); triggersPanel.refresh();
+        kitView.refresh(); padPanel.refresh(); triggersPanel.refresh(); mixPanel.refresh();
         message ("kit: " + kitAt (project.kit).name + " - " + kitAt (project.kit).description);
     };
     kitPanel.onEdited = [this] { projectEdited(); };
@@ -270,6 +273,7 @@ MainComponent::MainComponent()
     addChildComponent (kitView);
     addChildComponent (padPanel);
     addChildComponent (triggersPanel);
+    addChildComponent (mixPanel);
 
     barOneButton.setTooltip ("Bar 1 starts where the tape is now (stop the tape at the downbeat first)");
     barOneButton.onClick = [this] { setBarOne (engine.getTapePosition()); };
@@ -326,7 +330,7 @@ MainComponent::MainComponent()
     // the page it was on (FULLER_PAGE=0/1/2 picks one, for pictures)
     {
         const auto env = juce::SystemStats::getEnvironmentVariable ("FULLER_PAGE", {});
-        showPage ((Page) juce::jlimit (0, 2, env.isNotEmpty() ? env.getIntValue() : s->getIntValue ("page", 0)));
+        showPage ((Page) juce::jlimit (0, 3, env.isNotEmpty() ? env.getIntValue() : s->getIntValue ("page", 0)));
     }
     setSize (1400, 860);
     startTimerHz (30);
@@ -487,7 +491,9 @@ void MainComponent::showPage (Page p)
     kitView.setVisible (kit);
     padPanel.setVisible (kit);
     triggersPanel.setVisible (trig);
-    (kit ? pageKit : pat ? pagePatterns : pageTriggers).setToggleState (true, juce::dontSendNotification);
+    mixPanel.setVisible (p == Page::mix);
+    if (p == Page::mix) mixPanel.refresh();
+    (kit ? pageKit : pat ? pagePatterns : trig ? pageTriggers : pageMix).setToggleState (true, juce::dontSendNotification);
     props.getUserSettings()->setValue ("page", (int) p);
     repaint();
 }
@@ -517,6 +523,7 @@ void MainComponent::afterProjectLoad()
     kitView.refresh();
     padPanel.refresh();
     triggersPanel.refresh();
+    mixPanel.refresh();
     voice.refresh();
     song.refresh();
     refreshPatternBar();
@@ -899,6 +906,7 @@ void MainComponent::resized()
         auto t = pageTabsArea.withTrimmedBottom (6);
         pageKit.setBounds (t.removeFromLeft (96).reduced (2, 0));
         pagePatterns.setBounds (t.removeFromLeft (124).reduced (2, 0));
+        pageMix.setBounds (t.removeFromLeft (80).reduced (2, 0));
         pageTriggers.setBounds (t.removeFromLeft (124).reduced (2, 0));
     }
     auto side = body.removeFromRight (340);
@@ -908,6 +916,7 @@ void MainComponent::resized()
     padPanel.setBounds (side);
     // the triggers page: all of it
     triggersPanel.setBounds (body.getUnion (side));
+    mixPanel.setBounds (body.getUnion (side));
 
     patternBarArea = body.removeFromTop (40);
     {

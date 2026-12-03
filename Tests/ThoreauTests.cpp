@@ -436,7 +436,7 @@ static void testKitRoomsAndBus()
         double worst = 0.0;
         for (int b = 0; b < 4; ++b)
         {
-            bus.process (tr.getArrayOfReadPointers(), sends, out.getWritePointer (0), out.getWritePointer (1), 256);
+            bus.process (tr.getArrayOfReadPointers(), sends, KitBus::MixLevels {}, out.getWritePointer (0), out.getWritePointer (1), 256);
             for (int i = 0; i < 256; ++i)
             {
                 double l = 0, rr = 0;

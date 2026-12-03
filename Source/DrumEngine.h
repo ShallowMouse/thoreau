@@ -171,6 +171,10 @@ public:
     int getSongEntry() const noexcept          { return uiEntry.load(); }
     float popTrackPeak (int t) noexcept        { return trackPeak[(size_t) t].exchange (0.0f); }
     float popMasterPeak (int ch) noexcept      { return masterPeak[(size_t) (ch & 1)].exchange (0.0f); }
+    /** The MIX page's meters: each drum after its fader, the overheads and room (their stems). */
+    float popMixPeak (int t) noexcept          { return mixPeak[(size_t) t].exchange (0.0f); }
+    float popOverheadsPeak() noexcept          { return ohPeak.exchange (0.0f); }
+    float popRoomPeak() noexcept               { return roomPeak.exchange (0.0f); }
     float popTrackHit (int t) noexcept         { return trackHit[(size_t) t].exchange (0.0f); }
     double getSampleRate() const noexcept      { return sampleRate.load(); }
     juce::int64 getCatchUps() const noexcept   { return catchUps.load(); }
@@ -251,7 +255,8 @@ private:
     std::atomic<bool> uiRolling { false }, uiSynced { false }, uiTapeRec { false }, uiReelTempo { false };
     std::array<std::atomic<float>, kTracks> trackPeak {}, trackHit {};
     std::array<std::atomic<float>, 2> masterPeak {};
-    std::array<std::atomic<float>, kTracks> kitHit {};
+    std::array<std::atomic<float>, kTracks> kitHit {}, mixPeak {};
+    std::atomic<float> ohPeak { 0.0f }, roomPeak { 0.0f };
 
     // e-kit
     std::atomic<int> learning { -1 }, learnt { -1 };

@@ -73,7 +73,7 @@ inline Role roleOf (const SlotDef& s) noexcept
         case Kind::splash:    return Role::splash;
         case Kind::gong:      return Role::china;
         case Kind::simmons:   return n.contains ("KICK") || n.contains ("BASS") ? Role::kick
-                                   : n.contains ("SNARE") ? Role::snare : Role::tom;
+                                   : n.contains ("SNARE") ? Role::snare : n.contains ("RIM") ? Role::rimshot : Role::tom;
         default:              return n.contains ("KICK") || n.contains ("BASS DRUM") ? Role::kick
                                    : n.contains ("SNARE") ? Role::snare : Role::perc;
     }

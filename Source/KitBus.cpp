@@ -195,7 +195,7 @@ void KitBus::configure (const KitDef& k) noexcept
 }
 
 //==============================================================================
-void KitBus::process (const float* const* tracks, const std::array<Send, kTracks>& sends,
+void KitBus::process (const float* const* tracks, const std::array<Send, kTracks>& sends, const MixLevels& ml,
                       float* L, float* R, int n) noexcept
 {
     n = juce::jmin (n, maxBlock);
@@ -208,7 +208,7 @@ void KitBus::process (const float* const* tracks, const std::array<Send, kTracks
     }
 
     // the mix: the mics at the kit's balance (the stems are the mics themselves)
-    const float closeG = dbToGain (kit.closeDb), ohG = dbToGain (kit.ohDb), roomG = dbToGain (kit.roomDb);
+    const float closeG = dbToGain (kit.closeDb), ohG = ml.oh ? dbToGain (ml.ohDb) : 0.0f, roomG = ml.room ? dbToGain (ml.roomDb) : 0.0f;
     float* oL = ohBuf.getWritePointer (0);   float* oR = ohBuf.getWritePointer (1);
     float* rL = roomBuf.getWritePointer (0); float* rR = roomBuf.getWritePointer (1);
     float* snd = sendBuf.getWritePointer (0);
@@ -226,10 +226,10 @@ void KitBus::process (const float* const* tracks, const std::array<Send, kTracks
         const auto& s = sends[(size_t) t];
         const float* x = tracks[t];
         const float a = (s.pan + 1.0f) * juce::MathConstants<float>::pi * 0.25f;          // constant power
-        if (s.close > 0.0f)
+        if (s.close > 0.0f && s.mix > 0.0f)
         {
-            juce::FloatVectorOperations::addWithMultiply (L, x, std::cos (a) * s.close * closeG, n);
-            juce::FloatVectorOperations::addWithMultiply (R, x, std::sin (a) * s.close * closeG, n);
+            juce::FloatVectorOperations::addWithMultiply (L, x, std::cos (a) * s.close * closeG * s.mix, n);
+            juce::FloatVectorOperations::addWithMultiply (R, x, std::sin (a) * s.close * closeG * s.mix, n);
         }
         if (useOh && s.oh > 0.0f)
         {

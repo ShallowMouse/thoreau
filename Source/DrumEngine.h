@@ -130,7 +130,23 @@ public:
     bool setNetworkEnabled (bool on, const juce::String& name, juce::String& error);
     bool isNetworkEnabled() const noexcept     { return networkOn.load(); }
     /** Message thread: after project.setKit() (or loading a project), so the mics and room follow. */
-    void kitChanged()                          { bus.setKit (project.kit.load()); }
+    void kitChanged();
+
+    //==========================================================================
+    // Playing from an e-kit or pads (project.pads), and from audio (project.triggers)
+    /** The next note played is added to this pad's notes (-1 = stop learning). */
+    void learnPad (int track) noexcept         { learning = track; learnt = -1; }
+    int getLearningPad() const noexcept        { return learning.load(); }
+    /** The note the last learn took (-1 = none yet). */
+    int getLearntNote() const noexcept         { return learnt.load(); }
+    /** The hi-hat pedal: 0 closed .. 1 open (1 until the e-kit sends its pedal). */
+    float getHatOpenness() const noexcept      { return hatOpen.load(); }
+    bool hasHatPedal() const noexcept          { return hatPedalSeen.load(); }
+    /** Hits for the kit view (velocity, since last asked). */
+    float popKitHit (int t) noexcept           { return kitHit[(size_t) t].exchange (0.0f); }
+    /** An audio trigger input: its level (peak, since last asked) and its last hit's velocity. */
+    float popTriggerLevel (int i) noexcept     { return trigLevel[(size_t) i].exchange (0.0f); }
+    float popTriggerHit (int i) noexcept       { return trigHit[(size_t) i].exchange (0.0f); }
 
     /** 16 extra channels after the stereo mix: each drum's close mic (12), overheads (2), room and echo (2).
         Takes effect when the audio restarts. */
@@ -162,7 +178,9 @@ public:
     //==========================================================================
     // Audio (device-independent entry points, used by the callback and the tests)
     void prepare (double sampleRate, int maxBlockSize, int outputLatency);
-    void process (float* const* outputs, int numOutputs, int numSamples) noexcept;
+    void process (float* const* outputs, int numOutputs, int numSamples) noexcept   { process (nullptr, 0, outputs, numOutputs, numSamples); }
+    /** With audio in: the trigger inputs (1-8). */
+    void process (const float* const* inputs, int numInputs, float* const* outputs, int numOutputs, int numSamples) noexcept;
 
     void audioDeviceIOCallbackWithContext (const float* const*, int, float* const* outputs, int numOutputs,
                                            int numSamples, const juce::AudioIODeviceCallbackContext&) override;
@@ -180,7 +198,11 @@ private:
         std::array<Voice, 2> v; int next = 0;            // analogue synth / samples
         std::array<AcousticDrum, 2> drums; int cur = 0;  // acoustic: one rings on while a changed sound starts
     };
-    void trigger (int track, float velocity, double onset) noexcept;
+    void trigger (int track, float velocity, double onset, float decayScale = 1.0f) noexcept;
+    void chokeTrack (int track, double at, double seconds) noexcept;
+    void playNote (int note, float velocity, double onset, double beat) noexcept;
+    void hatPedal (float value, double onset, double beat) noexcept;
+    void detectTriggers (int start, int n, double beat0, double beat1) noexcept;
     void renderChunk (float* const* outputs, int numOutputs, int start, int n) noexcept;
     int chunkStart = 0;          // (audio thread: where the chunk being rendered starts in the block)
     void scheduleSpan (double scanFrom, double beat0, double beat1, int n, bool catchUp) noexcept;
@@ -229,6 +251,29 @@ private:
     std::atomic<bool> uiRolling { false }, uiSynced { false }, uiTapeRec { false }, uiReelTempo { false };
     std::array<std::atomic<float>, kTracks> trackPeak {}, trackHit {};
     std::array<std::atomic<float>, 2> masterPeak {};
+    std::array<std::atomic<float>, kTracks> kitHit {};
+
+    // e-kit
+    std::atomic<int> learning { -1 }, learnt { -1 };
+    std::atomic<int> hatClosed { -1 }, hatOpenPad { -1 }, hatPedalPad { -1 };   // (from the kit's roles)
+    std::atomic<float> hatOpen { 1.0f };
+    std::atomic<bool> hatPedalSeen { false };
+    double hatOpenSince = -1.0;          // (audio thread: when the pedal was last up, in samples)
+    juce::int64 sampleClock = 0;
+
+    // audio triggers (audio thread)
+    struct Detector
+    {
+        float hpZ = 0.0f, lpZ = 0.0f, lpZ2 = 0.0f;
+        int holdoff = 0, scanLeft = -1, scanStart = 0;
+        float scanPeak = 0.0f, decay = 0.0f;   // (decay: the peaks just before, held)
+        int pending = -1;     // a hit found at the end of the last chunk: plays at the start of this one
+        float pendingVel = 0.0f;
+    };
+    std::array<Detector, kTriggerInputs> detectors;
+    const float* const* curInputs = nullptr;
+    int curNumInputs = 0;
+    std::array<std::atomic<float>, kTriggerInputs> trigLevel {}, trigHit {};
     std::atomic<juce::int64> catchUps { 0 };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (DrumEngine)

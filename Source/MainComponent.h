@@ -9,6 +9,8 @@
 #include "VoicePanel.h"
 #include "SongPanel.h"
 #include "KitPanel.h"
+#include "KitView.h"
+#include "PadPanel.h"
 #include "Updater.h"
 #include "NearestTooltips.h"
 
@@ -113,6 +115,18 @@ private:
     VoicePanel voice { engine };
     SongPanel song { engine };
     KitPanel kitPanel { engine };
+    KitView kitView { engine };
+    PadPanel padPanel { engine };
+    TriggersPanel triggersPanel { engine };
+
+    // the pages: the kit (play it, set up an e-kit), the patterns (the sequencer), the audio triggers
+    enum class Page { kit, patterns, triggers };
+    Page page = Page::kit;
+    juce::TextButton pageKit { "KIT" }, pagePatterns { "PATTERNS" }, pageTriggers { "TRIGGERS" };
+    juce::Rectangle<int> pageTabsArea;
+    void showPage (Page);
+    void selectTrack (int t);
+    void savePads();
 
     // sync panel
     juce::TextButton barOneButton { "BAR 1 = TAPE POSITION" }, nudgeEarly { "< 1 ms" }, nudgeLate { "1 ms >" };

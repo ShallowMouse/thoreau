@@ -1,5 +1,6 @@
 #include "DrumEngine.h"
 #include "Melville.h"
+#include "Roles.h"
 
 namespace thoreau
 {
@@ -148,10 +149,20 @@ void DrumEngine::audioDeviceStopped()
 {
 }
 
-void DrumEngine::audioDeviceIOCallbackWithContext (const float* const*, int, float* const* outputs, int numOutputs,
+void DrumEngine::audioDeviceIOCallbackWithContext (const float* const* inputs, int numInputs, float* const* outputs, int numOutputs,
                                                    int numSamples, const juce::AudioIODeviceCallbackContext&)
 {
-    process (outputs, numOutputs, numSamples);
+    process (inputs, numInputs, outputs, numOutputs, numSamples);
+}
+
+void DrumEngine::kitChanged()
+{
+    bus.setKit (project.kit.load());
+    melville::setDrumMics (KitBus::hasMics (project.kit.load()));
+    const auto k = kitRoles (project);
+    hatClosed = k.find (Role::hatClosed);
+    hatOpenPad = k.find (Role::hatOpen);
+    hatPedalPad = k.find (Role::hatPedal);
 }
 
 void DrumEngine::handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage& m)
@@ -159,8 +170,10 @@ void DrumEngine::handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMe
     midiCollector.addMessageToQueue (m);
 }
 
-void DrumEngine::process (float* const* outputs, int numOutputs, int numSamples) noexcept
+void DrumEngine::process (const float* const* inputs, int numInputs, float* const* outputs, int numOutputs, int numSamples) noexcept
 {
+    curInputs = inputs;
+    curNumInputs = inputs != nullptr ? numInputs : 0;
     for (int o = 0; o < numOutputs; ++o)
         if (outputs[o] != nullptr)
             juce::FloatVectorOperations::clear (outputs[o], numSamples);
@@ -173,23 +186,28 @@ void DrumEngine::process (float* const* outputs, int numOutputs, int numSamples)
     }
 }
 
-void DrumEngine::trigger (int track, float velocity, double onset) noexcept
+void DrumEngine::chokeTrack (int track, double at, double seconds) noexcept
+{
+    if (! juce::isPositiveAndBelow (track, kTracks)) return;
+    auto& other = voices[(size_t) track];
+    for (auto& v : other.v)     if (v.isActive()) v.release (at);
+    for (auto& d : other.drums) if (d.isActive()) d.choke (at, seconds);
+}
+
+void DrumEngine::trigger (int track, float velocity, double onset, float decayScale) noexcept
 {
     auto& tr = project.tracks[(size_t) track];
     auto& tv = voices[(size_t) track];
     const auto& slot = project.slotFor (track);
     const auto* sample = tr.sample.load();
     auto params = tr.voiceParams();
+    params.decay *= decayScale;              // (a half-open hat: the pedal shortens it)
     params.style = slot.model.kind == Kind::analog ? slot.model.analogStyle : 0;
     const double at = juce::jmax (0.0, onset);
 
     // closing the hats (etc.) silences the drum this one chokes
     if (juce::isPositiveAndBelow (slot.chokes, kTracks) && slot.chokes != track)
-    {
-        auto& other = voices[(size_t) slot.chokes];
-        for (auto& v : other.v)     if (v.isActive()) v.release (at);
-        for (auto& d : other.drums) if (d.isActive()) d.choke (at, 0.045);
-    }
+        chokeTrack (slot.chokes, at, 0.045);
 
     if (sample != nullptr || slot.model.kind == Kind::analog)
     {
@@ -222,6 +240,135 @@ void DrumEngine::trigger (int track, float velocity, double onset) noexcept
 
     float prev = trackHit[(size_t) track].load (std::memory_order_relaxed);
     if (velocity > prev) trackHit[(size_t) track].store (velocity, std::memory_order_relaxed);
+    prev = kitHit[(size_t) track].load (std::memory_order_relaxed);
+    if (velocity > prev) kitHit[(size_t) track].store (juce::jmax (0.01f, velocity), std::memory_order_relaxed);
+}
+
+//==============================================================================
+void DrumEngine::playNote (int note, float velocity, double onset, double beat) noexcept
+{
+    if (const int l = learning.load (std::memory_order_relaxed); juce::isPositiveAndBelow (l, kTracks))
+    {
+        project.pads.pads[(size_t) l].set (note, true);
+        learnt = note;
+        learning = -1;
+    }
+
+    const auto& pads = project.pads;
+    const bool padsOnly = pads.padsOnly.load (std::memory_order_relaxed);
+    const int hc = hatClosed.load (std::memory_order_relaxed), ho = hatOpenPad.load (std::memory_order_relaxed);
+    // the pedal decides how open the hats are (not the pedal's own note: that's its chick)
+    const bool pedal = hatPedalSeen.load (std::memory_order_relaxed) && pads.hatCC.load (std::memory_order_relaxed) >= 0 && note != 44;
+    const float open = hatOpen.load (std::memory_order_relaxed);
+    juce::uint32 played = 0;
+    for (int t = 0; t < kTracks; ++t)
+    {
+        const auto& pad = pads.pads[(size_t) t];
+        const bool own = ! padsOnly && project.tracks[(size_t) t].midiNote.load (std::memory_order_relaxed) == note;
+        if (! own && ! pad.has (note)) continue;
+        int target = t;
+        float decayScale = 1.0f;
+        if (pedal && (t == hc || t == ho))
+        {
+            if (open < 0.12f) target = hc >= 0 ? hc : t;
+            else
+            {
+                target = ho >= 0 ? ho : t;
+                if (target == ho) decayScale = 0.2f + 0.8f * open;
+            }
+        }
+        if ((played >> target) & 1u) continue;
+        played |= 1u << target;
+        const float v = project.pads.pads[(size_t) target].shape (velocity);
+        trigger (target, v, onset, decayScale);
+        recordHit (target, v, beat);
+    }
+}
+
+void DrumEngine::hatPedal (float closed, double onset, double) noexcept
+{
+    const float open = 1.0f - juce::jlimit (0.0f, 1.0f, closed);
+    const float was = hatOpen.exchange (open);
+    hatPedalSeen = true;
+    // the hats shut: an open hat ringing stops (the pedal's chick is its own note, 44)
+    if (open < 0.1f && was >= 0.1f)
+        chokeTrack (hatOpenPad.load (std::memory_order_relaxed), juce::jmax (0.0, onset), 0.06);
+}
+
+//==============================================================================
+void DrumEngine::detectTriggers (int start, int n, double beat0, double beat1) noexcept
+{
+    const float sr = (float) sampleRate.load (std::memory_order_relaxed);
+    const int scanSamples = juce::jmax (1, (int) (0.0015f * sr));       // the hit's peak: within 1.5 ms of its start
+    auto onePole = [sr] (float hz) { return 1.0f - std::exp (-juce::MathConstants<float>::twoPi * hz / sr); };
+    const float aLow = onePole (140.0f), aMidHp = onePole (120.0f), aMidLp = onePole (3500.0f), aHigh = onePole (4000.0f), aDc = onePole (30.0f);
+
+    for (int i = 0; i < kTriggerInputs; ++i)
+    {
+        auto& in = project.triggers[(size_t) i];
+        auto& d = detectors[(size_t) i];
+        const float* x = i < curNumInputs && curInputs[i] != nullptr ? curInputs[i] + start : nullptr;
+        if (x == nullptr || ! in.on.load (std::memory_order_relaxed))
+        {
+            d.scanLeft = -1; d.holdoff = 0;
+            continue;
+        }
+        const int focus = in.focus.load (std::memory_order_relaxed);
+        const float threshDb = in.threshDb.load (std::memory_order_relaxed);
+        const float thr = juce::Decibels::decibelsToGain (threshDb);
+        const float range = juce::jmax (3.0f, in.rangeDb.load (std::memory_order_relaxed));
+        const float retrig = juce::jmax (5.0f, in.retrigMs.load (std::memory_order_relaxed)) * 0.001f;
+        const int holdSamples = (int) (retrig * sr);
+        const float holdCoef = std::exp (-1.0f / (0.025f * sr));     // what came just before (its peaks, releasing over 25 ms)
+        const int track = juce::jlimit (0, kTracks - 1, in.track.load (std::memory_order_relaxed));
+        float level = 0.0f;
+
+        for (int s = 0; s < n; ++s)
+        {
+            float y = x[s];
+            switch (focus)
+            {
+                case TriggerInput::low:
+                    d.lpZ += aLow * (y - d.lpZ); d.lpZ2 += aLow * (d.lpZ - d.lpZ2); y = d.lpZ2; break;
+                case TriggerInput::mid:
+                    d.hpZ += aMidHp * (y - d.hpZ); y -= d.hpZ; d.lpZ += aMidLp * (y - d.lpZ); y = d.lpZ; break;
+                case TriggerInput::high:
+                    d.hpZ += aHigh * (y - d.hpZ); y -= d.hpZ; break;
+                default:
+                    d.hpZ += aDc * (y - d.hpZ); y -= d.hpZ; break;
+            }
+            const float a = std::abs (y);
+            level = juce::jmax (level, a);
+            // a hit: over the threshold, and well over what was just before (so a drum's own ring,
+            // or a hit ringing on, never sets it off; a new hit on top of the ring still does)
+            const bool onset = a > thr && a > 2.0f * d.decay;
+            d.decay = juce::jmax (a, d.decay * holdCoef);
+
+            if (d.scanLeft >= 0)
+            {
+                d.scanPeak = juce::jmax (d.scanPeak, a);
+                if (--d.scanLeft < 0)
+                {
+                    // the hit: as loud as its peak, from where it started
+                    const float peakDb = juce::Decibels::gainToDecibels (d.scanPeak, -100.0f);
+                    const float vel = juce::jlimit (0.05f, 1.0f, 0.05f + 0.95f * (peakDb - threshDb) / range);
+                    const int onsetSample = juce::jmax (0, s - scanSamples);
+                    trigger (track, vel, (double) onsetSample);
+                    recordHit (track, vel, beat0 + (beat1 - beat0) * onsetSample / juce::jmax (1, n));
+                    trigHit[(size_t) i].store (vel, std::memory_order_relaxed);
+                }
+            }
+            else if (d.holdoff > 0)
+                --d.holdoff;
+            else if (onset)
+            {
+                d.scanLeft = scanSamples;
+                d.scanPeak = a;
+                d.holdoff = holdSamples;
+            }
+        }
+        if (level > trigLevel[(size_t) i].load (std::memory_order_relaxed)) trigLevel[(size_t) i].store (level, std::memory_order_relaxed);
+    }
 }
 
 void DrumEngine::scheduleHit (const Sequencer::Hit& h, double beat0, double beat1, int n) noexcept
@@ -399,15 +546,17 @@ void DrumEngine::renderChunk (float* const* outputs, int numOutputs, int start, 
     for (const auto meta : midiBlock)
     {
         const auto m = meta.getMessage();
-        if (! m.isNoteOn()) continue;
-        for (int t = 0; t < kTracks; ++t)
-            if (project.tracks[(size_t) t].midiNote.load() == m.getNoteNumber())
-            {
-                const double onset = juce::jlimit (0, n - 1, meta.samplePosition);
-                trigger (t, m.getFloatVelocity(), onset);
-                recordHit (t, m.getFloatVelocity(), beat0 + (beat1 - beat0) * onset / n);
-            }
+        const double onset = juce::jlimit (0, n - 1, meta.samplePosition);
+        const double beat = beat0 + (beat1 - beat0) * onset / n;
+        if (m.isNoteOn())
+            playNote (m.getNoteNumber(), m.getFloatVelocity(), onset, beat);
+        else if (m.isController() && m.getControllerNumber() == project.pads.hatCC.load (std::memory_order_relaxed))
+            hatPedal ((float) m.getControllerValue() / 127.0f, onset, beat);
     }
+
+    // audio in -> drums
+    if (curNumInputs > 0)
+        detectTriggers (start, n, beat0, beat1);
 
     //--------------------------------------------------------------------------
     // Voices -> tracks -> the kit's mics and bus -> master
@@ -445,13 +594,7 @@ void DrumEngine::renderChunk (float* const* outputs, int numOutputs, int start, 
         trackPtrs[(size_t) t] = tb;
     }
 
-    KitBus::Knobs knobs;
-    knobs.closeDb = project.closeDb.load (std::memory_order_relaxed);
-    knobs.ohDb    = project.ohDb.load (std::memory_order_relaxed);
-    knobs.roomDb  = project.roomDb.load (std::memory_order_relaxed);
-    knobs.comp    = project.compAmount.load (std::memory_order_relaxed);
-    knobs.tape    = project.tapeAmount.load (std::memory_order_relaxed);
-    bus.process (trackPtrs.data(), sends, knobs, mixBuf.getWritePointer (0), mixBuf.getWritePointer (1), n);
+    bus.process (trackPtrs.data(), sends, mixBuf.getWritePointer (0), mixBuf.getWritePointer (1), n);
 
     // Master: level, then a soft knee above -6 dBFS so a pile-up never clips harshly.
     const float master = juce::Decibels::decibelsToGain (project.masterDb.load (std::memory_order_relaxed), -59.9f);

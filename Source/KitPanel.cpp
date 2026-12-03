@@ -5,8 +5,6 @@ namespace thoreau
 
 using namespace Pequod;
 
-const char* const KitPanel::labels[5] = { "CLOSE", "OVERHEADS", "ROOM", "COMP", "TAPE" };
-
 KitPanel::KitPanel (DrumEngine& e) : engine (e)
 {
     for (int i = 0; i < (int) kits().size(); ++i)
@@ -25,66 +23,12 @@ KitPanel::KitPanel (DrumEngine& e) : engine (e)
         if (onKitChanged) onKitChanged();
     };
     addAndMakeVisible (kitBox);
-
-    const char* tips[5] = {
-        "The close mics: each drum on its own",
-        "The overhead pair: the whole kit from above, cymbals especially",
-        "The room mics (and the kit's echo, if it has one)",
-        "Bus compression, in the kit's style",
-        "Tape: saturation and a softer top end" };
-    for (int i = 0; i < 5; ++i)
-    {
-        auto& s = knobs[(size_t) i];
-        s.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
-        s.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 60, 15);
-        s.setColour (juce::Slider::textBoxTextColourId, Pequod::Colours::textDim);
-        s.setTooltip (tips[i]);
-        if (i < 3)
-        {
-            s.setRange (-60.0, 12.0, 0.1);
-            s.setSkewFactorFromMidPoint (-12.0);
-            s.textFromValueFunction = [] (double v) { return v <= -59.9 ? juce::String ("OFF") : juce::String (v, 1) + " dB"; };
-        }
-        else
-        {
-            s.setRange (0.0, 1.0, 0.01);
-            s.textFromValueFunction = [] (double v) { return v < 0.005 ? juce::String ("OFF") : juce::String (juce::roundToInt (v * 100)); };
-        }
-        s.onValueChange = [this, i] { write (i, knobs[(size_t) i].getValue()); };
-        s.onDragEnd = [this] { if (onEdited) onEdited(); };
-        addAndMakeVisible (s);
-    }
     refresh();
-}
-
-void KitPanel::write (int i, double v)
-{
-    auto& p = engine.project;
-    switch (i)
-    {
-        case 0: p.closeDb = (float) v; break;
-        case 1: p.ohDb = (float) v; break;
-        case 2: p.roomDb = (float) v; break;
-        case 3: p.compAmount = (float) v; break;
-        case 4: p.tapeAmount = (float) v; break;
-        default: break;
-    }
-    p.changed();
 }
 
 void KitPanel::refresh()
 {
-    auto& p = engine.project;
-    kitBox.setSelectedId (p.kit.load() + 1, juce::dontSendNotification);
-    const double v[5] = { p.closeDb.load(), p.ohDb.load(), p.roomDb.load(), p.compAmount.load(), p.tapeAmount.load() };
-    for (int i = 0; i < 5; ++i)
-    {
-        knobs[(size_t) i].setValue (v[i], juce::dontSendNotification);
-        knobs[(size_t) i].updateText();
-        knobs[(size_t) i].setDoubleClickReturnValue (true, (double) (i == 0 ? kitAt (p.kit).closeDb : i == 1 ? kitAt (p.kit).ohDb
-                                                                    : i == 2 ? kitAt (p.kit).roomDb : i == 3 ? kitAt (p.kit).comp : kitAt (p.kit).tape));
-    }
-    knobs[1].setEnabled (kitAt (p.kit).acoustic);     // the synth kit has no overheads
+    kitBox.setSelectedId (engine.project.kit.load() + 1, juce::dontSendNotification);
     repaint();
 }
 
@@ -93,11 +37,8 @@ void KitPanel::resized()
     auto r = getLocalBounds().reduced (24, 8);
     titleArea = r.removeFromTop (30);
     kitBox.setBounds (titleArea.withTrimmedLeft (50).reduced (0, 3));
-    descArea = r.removeFromTop (30);
-    knobArea = r;
-    const int w = knobArea.getWidth() / 5;
-    for (int i = 0; i < 5; ++i)
-        knobs[(size_t) i].setBounds (knobArea.getX() + i * w, knobArea.getY() + 14, w, knobArea.getHeight() - 14);
+    descArea = r.removeFromTop (44);
+    outsArea = r;
 }
 
 void KitPanel::paint (juce::Graphics& g)
@@ -107,15 +48,38 @@ void KitPanel::paint (juce::Graphics& g)
     g.setFont (heading (16.0f));
     g.drawText ("KIT", titleArea.withWidth (46), juce::Justification::centredLeft);
 
+    const auto& kit = kitAt (engine.project.kit);
     g.setColour (Pequod::Colours::textDim);
     g.setFont (body (11.5f));
-    g.drawFittedText (kitAt (engine.project.kit).description, descArea, juce::Justification::topLeft, 2, 0.9f);
+    g.drawFittedText (kit.description, descArea, juce::Justification::topLeft, 3, 0.9f);
 
+    // its outputs, as the real thing has them
+    auto r = outsArea.reduced (0, 2);
     g.setFont (heading (10.5f));
     g.setColour (Pequod::Colours::text);
-    const int w = knobArea.getWidth() / 5;
-    for (int i = 0; i < 5; ++i)
-        g.drawText (labels[i], knobArea.getX() + i * w, knobArea.getY(), w, 14, juce::Justification::centred);
+    g.drawText ("OUTPUTS", r.removeFromTop (16), juce::Justification::centredLeft);
+    const bool mics = KitBus::hasMics (engine.project.kit.load());
+    juce::StringArray outs;
+    outs.add (mics ? "12 close mics" : "12 voice outs");
+    if (mics) { outs.add ("overheads L/R"); outs.add ("room L/R"); }
+    outs.add ("mix L/R");
+    // a row of jacks, labelled
+    const int n = outs.size();
+    const float w = (float) r.getWidth() / (float) n;
+    for (int i = 0; i < n; ++i)
+    {
+        auto cell = juce::Rectangle<float> ((float) r.getX() + w * (float) i, (float) r.getY(), w, (float) r.getHeight());
+        const auto c = cell.removeFromTop (28.0f).getCentre();
+        g.setColour (juce::Colour (0xff0b0b0b));
+        g.fillEllipse (c.x - 9.0f, c.y - 9.0f, 18.0f, 18.0f);
+        g.setColour (juce::Colour (0xff9a9a9a));
+        g.drawEllipse (c.x - 9.0f, c.y - 9.0f, 18.0f, 18.0f, 2.0f);
+        g.setColour (juce::Colour (0xff000000));
+        g.fillEllipse (c.x - 4.0f, c.y - 4.0f, 8.0f, 8.0f);
+        g.setColour (Pequod::Colours::textDim);
+        g.setFont (body (10.5f));
+        g.drawFittedText (outs[i], cell.toNearestInt(), juce::Justification::centredTop, 2, 0.85f);
+    }
 }
 
 } // namespace thoreau

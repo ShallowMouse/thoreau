@@ -2,6 +2,7 @@
 // end to end against Hawthorne's own network receiver over real sockets.
 
 #include "../Source/DrumEngine.h"
+#include "../Source/Roles.h"
 #if THOREAU_HAVE_HAWTHORNE
  #include "HawthorneBridge.h"
 #endif
@@ -432,11 +433,10 @@ static void testKitRoomsAndBus()
             sends[(size_t) t] = { def.slots[(size_t) t].pan, def.slots[(size_t) t].close, def.slots[(size_t) t].oh, def.slots[(size_t) t].room, def.slots[(size_t) t].fx };
             for (int i = 0; i < 256; ++i) tr.setSample (t, i, r.nextFloat() - 0.5f);
         }
-        KitBus::Knobs knobs { def.closeDb, def.ohDb, def.roomDb, def.comp, def.tape };
         double worst = 0.0;
         for (int b = 0; b < 4; ++b)
         {
-            bus.process (tr.getArrayOfReadPointers(), sends, knobs, out.getWritePointer (0), out.getWritePointer (1), 256);
+            bus.process (tr.getArrayOfReadPointers(), sends, out.getWritePointer (0), out.getWritePointer (1), 256);
             for (int i = 0; i < 256; ++i)
             {
                 double l = 0, rr = 0;
@@ -571,6 +571,102 @@ static void testHats()
     std::printf ("    worst: %.1f %% below 1 kHz, centres %.0f-%.0f Hz, flatness %.2f (1 = pure wash)\n", worstLow * 100, worstCentroid, worstCentroidHigh, worstFlat);
 }
 
+//==============================================================================
+// [7] Playing from an e-kit (notes, map, hi-hat pedal) and from audio (the triggers)
+static void testTriggers()
+{
+    std::printf ("[7] e-kit and audio triggers\n");
+    Project pr;
+    pr.setKit (defaultKit());
+    DrumEngine e (pr);
+    e.prepare (kSR, 512, 0);
+    e.kitChanged();
+    const auto roles = kitRoles (pr);
+    const int kick = roles.find (Role::kick), snare = roles.find (Role::snare), rim = roles.find (Role::rimshot);
+    const int hc = roles.find (Role::hatClosed), ho = roles.find (Role::hatOpen);
+    CHECK (kick >= 0 && snare >= 0 && hc >= 0 && ho >= 0, "the default kit's roles (kick %d snare %d hats %d %d)", kick, snare, hc, ho);
+
+    juce::AudioBuffer<float> out (2, 512), in (kTriggerInputs, 512);
+    auto block = [&] (bool withInputs)
+    {
+        if (withInputs) e.process (in.getArrayOfReadPointers(), kTriggerInputs, out.getArrayOfWritePointers(), 2, 512);
+        else            e.process (out.getArrayOfWritePointers(), 2, 512);
+    };
+    auto hitsAfter = [&] (std::initializer_list<juce::MidiMessage> msgs)
+    {
+        for (int t = 0; t < kTracks; ++t) e.popKitHit (t);
+        block (false);
+        const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
+        for (auto m : msgs) { m.setTimeStamp (now); e.handleIncomingMidiMessage (nullptr, m); }
+        block (false); block (false);
+        std::array<float, kTracks> h {};
+        for (int t = 0; t < kTracks; ++t) h[(size_t) t] = e.popKitHit (t);
+        return h;
+    };
+
+    // the map: Roland's rim and hat edge notes
+    applyEkitMap (pr, EkitMap::roland);
+    auto h = hitsAfter ({ juce::MidiMessage::noteOn (10, 40, (juce::uint8) 100) });
+    CHECK (h[(size_t) (rim >= 0 ? rim : snare)] > 0.0f, "the snare's rim note (40) doesn't play the rimshot");
+    h = hitsAfter ({ juce::MidiMessage::noteOn (10, 22, (juce::uint8) 100) });
+    CHECK (h[(size_t) hc] > 0.0f, "the hat edge (22) doesn't play the closed hat");
+    // learn: the next note joins the pad's
+    e.learnPad (kick);
+    h = hitsAfter ({ juce::MidiMessage::noteOn (10, 70, (juce::uint8) 90) });
+    CHECK (pr.pads.pads[(size_t) kick].has (70) && e.getLearningPad() < 0 && e.getLearntNote() == 70, "learning a note");
+    h = hitsAfter ({ juce::MidiMessage::noteOn (10, 70, (juce::uint8) 90) });
+    CHECK (h[(size_t) kick] > 0.0f, "the learnt note doesn't play the kick");
+    // the velocity curve
+    pr.pads.pads[(size_t) kick].curve = 1.0f;
+    const float soft = pr.pads.pads[(size_t) kick].shape (0.5f);
+    pr.pads.pads[(size_t) kick].curve = -1.0f;
+    const float loud = pr.pads.pads[(size_t) kick].shape (0.5f);
+    CHECK (soft < 0.2f && loud > 0.75f, "velocity curves (hard %.2f soft %.2f at half)", soft, loud);
+    pr.pads.pads[(size_t) kick].curve = 0.0f;
+
+    // the hi-hat pedal: shut, the open-hat note plays the closed hat; open, the closed-hat note plays the open one
+    h = hitsAfter ({ juce::MidiMessage::controllerEvent (10, 4, 127), juce::MidiMessage::noteOn (10, 46, (juce::uint8) 100) });
+    CHECK (h[(size_t) hc] > 0.0f && h[(size_t) ho] == 0.0f, "pedal shut: 46 played open %.2f closed %.2f", h[(size_t) ho], h[(size_t) hc]);
+    h = hitsAfter ({ juce::MidiMessage::controllerEvent (10, 4, 0), juce::MidiMessage::noteOn (10, 42, (juce::uint8) 100) });
+    CHECK (h[(size_t) ho] > 0.0f && h[(size_t) hc] == 0.0f, "pedal open: 42 played open %.2f closed %.2f", h[(size_t) ho], h[(size_t) hc]);
+
+    // audio triggers: hits of known level at known times, ringing on
+    auto& trig = pr.triggers[0];
+    trig.on = true; trig.track = snare; trig.threshDb = -30.0f; trig.rangeDb = 30.0f; trig.retrigMs = 30.0f;
+    const double gaps = 0.25;
+    const float amps[] = { 1.0f, 0.5f, 0.2f, 0.9f, 0.01f, 0.4f };      // (0.01 is under the threshold)
+    const int total = (int) (kSR * gaps * 7);
+    std::vector<float> sig ((size_t) total, 0.0f);
+    juce::Random rnd (3);
+    for (int k = 0; k < 6; ++k)
+    {
+        const int at = (int) (kSR * gaps * (k + 1));
+        for (int i = 0; i < (int) (kSR * 0.2); ++i)        // a snare: noise and a tone, dying over 200 ms
+            sig[(size_t) (at + i)] += amps[k] * std::exp (-(float) i / (float) (kSR * 0.04))
+                                     * (0.6f * (rnd.nextFloat() * 2.0f - 1.0f) + 0.4f * std::sin ((float) i * 0.04f));
+    }
+    std::vector<std::pair<int, float>> found;      // block, velocity
+    for (int b = 0; b * 512 < total; ++b)
+    {
+        in.clear();
+        for (int i = 0; i < 512 && b * 512 + i < total; ++i) in.setSample (0, i, sig[(size_t) (b * 512 + i)]);
+        block (true);
+        if (const float v = e.popTriggerHit (0); v > 0.0f) found.push_back ({ b, v });
+        e.popTriggerHit (0);
+    }
+    CHECK (found.size() == 5, "audio trigger: %d hits found (5 above the threshold)", (int) found.size());
+    if (found.size() == 5)
+    {
+        const float v[] = { found[0].second, found[1].second, found[2].second, found[3].second, found[4].second };
+        CHECK (v[0] > v[1] && v[1] > v[2] && v[3] > v[1] && v[4] > v[2] && v[4] < v[1], "trigger velocities follow the hits (%.2f %.2f %.2f %.2f %.2f)", v[0], v[1], v[2], v[3], v[4]);
+        const int expect = (int) (kSR * gaps / 512.0);
+        CHECK (std::abs (found[1].first - found[0].first - expect) <= 1, "trigger timing (blocks %d %d)", found[0].first, found[1].first);
+    }
+
+    // a drum machine has no overheads or room: silent stems
+    CHECK (! KitBus::hasMics (analogKit()) && KitBus::hasMics (defaultKit()), "which kits have mics");
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI init;
@@ -653,6 +749,7 @@ int main()
     testKitPieces();
     testKitRoomsAndBus();
     testHats();
+    testTriggers();
    #if THOREAU_HAVE_HAWTHORNE
     testTapeSyncEndToEnd();
    #else

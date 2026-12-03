@@ -15,10 +15,9 @@ namespace thoreau
       room         every drum into the kit's room (convolution with a room built from the
                    kit's ReverbDef: early reflections + a decay that darkens), crushed and
                    gated for the 80s kit; plus the kit's echo (slapback, AMS ...)
-      bus          shelving EQ and cuts, compressor (in line or New York parallel), tape
-
-    With THOREAU ANALOGUE's defaults (overheads and room off, no compression or tape, flat
-    bus) the mix is exactly the close mics: old projects sound as they did.
+    Like a real kit's mics, each is its own output (the overheads and room stems at their mics'
+    level); the stereo mix is all of them at the kit's balance, through the kit's EQ. A drum
+    machine has no mics: its mix is its voices, and the overheads and room are silent.
 */
 class KitBus
 {
@@ -26,7 +25,6 @@ public:
     KitBus();
 
     struct Send { float pan = 0, close = 1, oh = 0, room = 0, fx = 0; };
-    struct Knobs { float closeDb = 0, ohDb = -60, roomDb = -60, comp = 0, tape = 0; };
 
     /** Before the audio starts: allocates, builds the room. */
     void prepare (double sampleRate, int maxBlockSize);
@@ -36,8 +34,10 @@ public:
 
     /** Audio thread. tracks: kTracks mono signals (after their level); n <= maxBlockSize.
         Writes the stereo mix and the stems for Hawthorne. */
-    void process (const float* const* tracks, const std::array<Send, kTracks>& sends, const Knobs& knobs,
+    void process (const float* const* tracks, const std::array<Send, kTracks>& sends,
                   float* mixL, float* mixR, int n) noexcept;
+    /** Has overhead and room mics (an acoustic kit; a drum machine has none). */
+    static bool hasMics (int kitIndex) { return kitAt (kitIndex).acoustic; }
 
     const float* overheadStem (int ch) const noexcept { return ohBuf.getReadPointer (ch & 1); }
     const float* roomStem (int ch) const noexcept     { return roomBuf.getReadPointer (ch & 1); }
@@ -92,12 +92,9 @@ private:
 
     std::array<Biquad, 2> ohHp, roomHp, lowShelf, highShelf, lowCut, highCut, echoLp;
     bool useLowShelf = false, useHighShelf = false, useLowCut = false, useHighCut = false;
-    Compressor busComp, roomComp;
+    Compressor roomComp;
     float gate = 0.0f, gateKeyPeak = 0.0f, gateAtt = 0, gateRel = 0, keyDecay = 0;
     int gateHold = 0;
-    std::array<float, 2> tapeLp {};
-    float tapeCoef = 1.0f;
-    float lastTape = -1.0f;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (KitBus)
 };

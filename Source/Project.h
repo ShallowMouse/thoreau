@@ -31,6 +31,62 @@ struct TrackSettings
     VoiceParams voiceParams() const noexcept { return { tune.load(), decay.load(), tone.load(), snap.load() }; }
 };
 
+//==============================================================================
+/** Playing the drums from an e-kit or pads: which notes play each drum, how hard. Your kit's, not the
+    song's: saved with FULLER's settings, and the same whatever project or kit is loaded. */
+struct PadTrigger
+{
+    std::array<std::atomic<juce::uint64>, 2> notes {};    // MIDI notes that play this pad (bit n = note n), as well as its own
+    std::atomic<float> curve { 0.0f };                    // -1 soft (light hits come up) .. 0 as played .. +1 hard (it takes a whack)
+    std::atomic<float> floor { 0.0f };                    // the quietest it plays, 0..1
+
+    bool has (int note) const noexcept
+    {
+        return juce::isPositiveAndBelow (note, 128) && ((notes[(size_t) (note >> 6)].load (std::memory_order_relaxed) >> (note & 63)) & 1u) != 0;
+    }
+    void set (int note, bool on) noexcept
+    {
+        if (! juce::isPositiveAndBelow (note, 128)) return;
+        auto& w = notes[(size_t) (note >> 6)];
+        const auto bit = (juce::uint64) 1 << (note & 63);
+        if (on) w.fetch_or (bit); else w.fetch_and (~bit);
+    }
+    void clearNotes() noexcept { notes[0] = 0; notes[1] = 0; }
+    /** A played velocity (0..1) through the curve and floor. */
+    float shape (float v) const noexcept
+    {
+        const float c = curve.load (std::memory_order_relaxed);
+        v = juce::jlimit (0.0f, 1.0f, v);
+        v = std::pow (v, std::pow (3.0f, c));            // (soft < 1 < hard)
+        const float f = floor.load (std::memory_order_relaxed);
+        return f + (1.0f - f) * v;
+    }
+};
+
+struct PadTriggers
+{
+    std::array<PadTrigger, kTracks> pads;
+    std::atomic<int> hatCC { 4 };            // the hi-hat pedal's controller (4 on most e-kits), -1 = none
+    std::atomic<bool> padsOnly { false };    // play only the e-kit notes (not each kit's own GM notes)
+
+    std::unique_ptr<juce::XmlElement> toXml() const;
+    void fromXml (const juce::XmlElement&);
+};
+
+//==============================================================================
+/** Audio in -> a drum: replacing (or doubling) recorded drums. The song's: saved with the project. */
+constexpr int kTriggerInputs = 8;
+struct TriggerInput
+{
+    enum Focus { full, low, mid, high };
+    std::atomic<bool> on { false };
+    std::atomic<int> track { 0 };            // the drum it plays
+    std::atomic<int> focus { full };         // the band it listens to (low: kick, mid: snare and toms, high: hats and cymbals)
+    std::atomic<float> threshDb { -30.0f };  // a hit starts above this
+    std::atomic<float> rangeDb { 24.0f };    // from the threshold to full velocity
+    std::atomic<float> retrigMs { 40.0f };   // the least time between hits
+};
+
 /** One pattern: up to 64 steps per track. */
 struct Pattern
 {
@@ -64,6 +120,8 @@ public:
     Project();
 
     std::array<TrackSettings, kTracks> tracks;
+    PadTriggers pads;                                    // (FULLER's settings, not the project's)
+    std::array<TriggerInput, kTriggerInputs> triggers;
     std::array<Pattern, kPatterns> patterns;
 
     // The kit: its drums, and its mics and mix bus (KitBus)

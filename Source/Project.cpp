@@ -134,6 +134,12 @@ void Project::resetToDefault()
     loadGroove (defaultKit(), 0, 1);
     beatsPerBar = 4;
     masterDb = 0.0f;
+    for (int i = 0; i < kTriggerInputs; ++i)
+    {
+        auto& in = triggers[(size_t) i];
+        in.on = false; in.track = juce::jmin (i, kTracks - 1); in.focus = TriggerInput::full;
+        in.threshDb = -30.0f; in.rangeDb = 24.0f; in.retrigMs = 40.0f;
+    }
     setSong ({ { 0, 3 }, { 1, 1 } });
     songLoops = false;
     changed();
@@ -196,6 +202,20 @@ std::unique_ptr<juce::XmlElement> Project::toXml() const
                 r->setAttribute ("steps", row);
             }
         }
+    }
+
+    auto* trig = root->createNewChildElement ("Triggers");
+    for (int i = 0; i < kTriggerInputs; ++i)
+    {
+        auto& in = triggers[(size_t) i];
+        auto* e = trig->createNewChildElement ("Input");
+        e->setAttribute ("index", i);
+        e->setAttribute ("on", in.on.load());
+        e->setAttribute ("track", in.track.load());
+        e->setAttribute ("focus", in.focus.load());
+        e->setAttribute ("threshDb", (double) in.threshDb.load());
+        e->setAttribute ("rangeDb", (double) in.rangeDb.load());
+        e->setAttribute ("retrigMs", (double) in.retrigMs.load());
     }
 
     auto* song = root->createNewChildElement ("Song");
@@ -285,6 +305,20 @@ bool Project::fromXml (const juce::XmlElement& root, juce::String& error)
             }
         }
 
+    if (auto* trig = root.getChildByName ("Triggers"))
+        for (auto* e : trig->getChildWithTagNameIterator ("Input"))
+        {
+            const int i = e->getIntAttribute ("index", -1);
+            if (! juce::isPositiveAndBelow (i, kTriggerInputs)) continue;
+            auto& in = triggers[(size_t) i];
+            in.on = e->getBoolAttribute ("on", false);
+            in.track = juce::jlimit (0, kTracks - 1, e->getIntAttribute ("track", i));
+            in.focus = juce::jlimit (0, 3, e->getIntAttribute ("focus", 0));
+            in.threshDb = (float) juce::jlimit (-60.0, 0.0, e->getDoubleAttribute ("threshDb", -30.0));
+            in.rangeDb = (float) juce::jlimit (3.0, 60.0, e->getDoubleAttribute ("rangeDb", 24.0));
+            in.retrigMs = (float) juce::jlimit (5.0, 500.0, e->getDoubleAttribute ("retrigMs", 40.0));
+        }
+
     std::vector<SongEntry> song;
     if (auto* s = root.getChildByName ("Song"))
         for (auto* e : s->getChildWithTagNameIterator ("Entry"))
@@ -320,6 +354,43 @@ bool Project::load (const juce::File& file, juce::String& error)
         return false;
     }
     return fromXml (*xml, error);
+}
+
+//==============================================================================
+std::unique_ptr<juce::XmlElement> PadTriggers::toXml() const
+{
+    auto root = std::make_unique<juce::XmlElement> ("PadTriggers");
+    root->setAttribute ("hatCC", hatCC.load());
+    root->setAttribute ("padsOnly", padsOnly.load());
+    for (int t = 0; t < kTracks; ++t)
+    {
+        auto& p = pads[(size_t) t];
+        auto* e = root->createNewChildElement ("Pad");
+        e->setAttribute ("index", t);
+        juce::StringArray n;
+        for (int k = 0; k < 128; ++k) if (p.has (k)) n.add (juce::String (k));
+        e->setAttribute ("notes", n.joinIntoString (" "));
+        e->setAttribute ("curve", (double) p.curve.load());
+        e->setAttribute ("floor", (double) p.floor.load());
+    }
+    return root;
+}
+
+void PadTriggers::fromXml (const juce::XmlElement& root)
+{
+    hatCC = juce::jlimit (-1, 127, root.getIntAttribute ("hatCC", 4));
+    padsOnly = root.getBoolAttribute ("padsOnly", false);
+    for (auto* e : root.getChildWithTagNameIterator ("Pad"))
+    {
+        const int t = e->getIntAttribute ("index", -1);
+        if (! juce::isPositiveAndBelow (t, kTracks)) continue;
+        auto& p = pads[(size_t) t];
+        p.clearNotes();
+        for (auto& s : juce::StringArray::fromTokens (e->getStringAttribute ("notes"), " ", ""))
+            if (s.isNotEmpty()) p.set (s.getIntValue(), true);
+        p.curve = (float) juce::jlimit (-1.0, 1.0, e->getDoubleAttribute ("curve", 0.0));
+        p.floor = (float) juce::jlimit (0.0, 0.9, e->getDoubleAttribute ("floor", 0.0));
+    }
 }
 
 } // namespace thoreau

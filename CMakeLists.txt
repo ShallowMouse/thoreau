@@ -71,6 +71,8 @@ if(THOREAU_BUILD_APP)
         Source/VoicePanel.cpp
         Source/SongPanel.cpp
         Source/KitPanel.cpp
+        Source/KitView.cpp
+        Source/PadPanel.cpp
         Source/SettingsPanel.cpp
         Source/Updater.cpp)
 

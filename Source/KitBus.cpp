@@ -157,9 +157,7 @@ void KitBus::prepare (double sampleRate, int maxBlockSize)
     gateAtt = (float) (1.0 - std::exp (-1.0 / (0.0003 * sr)));
     gateRel = (float) (1.0 - std::exp (-1.0 / (0.012 * sr)));
     keyDecay = (float) std::exp (-1.0 / (1.0 * sr));
-    tapeLp = { 0, 0 };
-    lastTape = -1.0f;
-    busComp.env = roomComp.env = 0;
+    roomComp.env = 0;
 
     convolution.reset();
     convolution.prepare ({ sr, (juce::uint32) maxBlock, 2 });
@@ -191,14 +189,13 @@ void KitBus::configure (const KitDef& k) noexcept
     for (auto& f : lowCut)    f.highpass (sr, k.bus.lowCut);
     for (auto& f : highCut)   f.lowpass (sr, k.bus.highCut);
     for (auto& f : echoLp)    f.lowpass (sr, juce::jmax (500.0f, k.delay.lowpass));
-    busComp.set (sr, k.compressor.attackMs, k.compressor.releaseMs);
     roomComp.set (sr, 1.0, 70.0);
     mono = true;
     for (auto& s : k.slots) mono = mono && std::abs (s.pan) < 0.01f;
 }
 
 //==============================================================================
-void KitBus::process (const float* const* tracks, const std::array<Send, kTracks>& sends, const Knobs& knobs,
+void KitBus::process (const float* const* tracks, const std::array<Send, kTracks>& sends,
                       float* L, float* R, int n) noexcept
 {
     n = juce::jmin (n, maxBlock);
@@ -210,7 +207,8 @@ void KitBus::process (const float* const* tracks, const std::array<Send, kTracks
         configuredKit = k;
     }
 
-    const float closeG = dbToGain (knobs.closeDb), ohG = dbToGain (knobs.ohDb), roomG = dbToGain (knobs.roomDb);
+    // the mix: the mics at the kit's balance (the stems are the mics themselves)
+    const float closeG = dbToGain (kit.closeDb), ohG = dbToGain (kit.ohDb), roomG = dbToGain (kit.roomDb);
     float* oL = ohBuf.getWritePointer (0);   float* oR = ohBuf.getWritePointer (1);
     float* rL = roomBuf.getWritePointer (0); float* rR = roomBuf.getWritePointer (1);
     float* snd = sendBuf.getWritePointer (0);
@@ -219,7 +217,7 @@ void KitBus::process (const float* const* tracks, const std::array<Send, kTracks
     juce::FloatVectorOperations::clear (R, n);
     for (float* b : { oL, oR, rL, rR, snd, fx }) juce::FloatVectorOperations::clear (b, n);
 
-    const bool useOh = ohG > 0.0f, useRoom = roomG > 0.0f;
+    const bool useOh = kit.acoustic, useRoom = kit.acoustic;
 
     //--------------------------------------------------------------------------
     // close mics, and the sends to the overheads, room and echo
@@ -257,13 +255,13 @@ void KitBus::process (const float* const* tracks, const std::array<Send, kTracks
                 line[(size_t) w] = o[i];
                 float v = line[(size_t) ((w - ohDelaySamples + 256) & 255)];
                 for (auto& a : ohDiffuse[(size_t) ch]) v = a.process (v);
-                o[i] = ohHp[(size_t) ch].process (v) * ohG;
+                o[i] = ohHp[(size_t) ch].process (v);
                 w = (w + 1) & 255;
             }
         }
         ohWrite = (ohWrite + n) & 255;
-        juce::FloatVectorOperations::add (L, oL, n);
-        juce::FloatVectorOperations::add (R, oR, n);
+        juce::FloatVectorOperations::addWithMultiply (L, oL, ohG, n);
+        juce::FloatVectorOperations::addWithMultiply (R, oR, ohG, n);
     }
 
     //--------------------------------------------------------------------------
@@ -332,10 +330,8 @@ void KitBus::process (const float* const* tracks, const std::array<Send, kTracks
             }
         }
 
-        juce::FloatVectorOperations::multiply (rL, roomG, n);
-        juce::FloatVectorOperations::multiply (rR, roomG, n);
-        juce::FloatVectorOperations::add (L, rL, n);
-        juce::FloatVectorOperations::add (R, rR, n);
+        juce::FloatVectorOperations::addWithMultiply (L, rL, roomG, n);
+        juce::FloatVectorOperations::addWithMultiply (R, rR, roomG, n);
     }
 
     //--------------------------------------------------------------------------
@@ -347,42 +343,6 @@ void KitBus::process (const float* const* tracks, const std::array<Send, kTracks
         if (useHighCut)   for (int i = 0; i < n; ++i) d[i] = highCut[(size_t) ch].process (d[i]);
         if (useLowShelf)  for (int i = 0; i < n; ++i) d[i] = lowShelf[(size_t) ch].process (d[i]);
         if (useHighShelf) for (int i = 0; i < n; ++i) d[i] = highShelf[(size_t) ch].process (d[i]);
-    }
-
-    if (knobs.comp > 0.001f)
-    {
-        const auto& c = kit.compressor;
-        const float thr = -4.0f - 26.0f * knobs.comp;
-        const float ratio = juce::jmax (1.0f, c.ratio);
-        const float makeup = juce::Decibels::decibelsToGain (-thr * (1.0f - 1.0f / ratio) * 0.45f);
-        const float p = juce::jlimit (0.0f, 1.0f, c.parallel);
-        for (int i = 0; i < n; ++i)
-        {
-            const float g = busComp.gain (juce::jmax (std::abs (L[i]), std::abs (R[i])), thr, ratio, 6.0f) * makeup;
-            const float cl = L[i] * g, cr = R[i] * g;
-            L[i] = cl * (1.0f - p) + (L[i] + cl) * 0.6f * p;
-            R[i] = cr * (1.0f - p) + (R[i] + cr) * 0.6f * p;
-        }
-    }
-
-    if (knobs.tape > 0.001f)
-    {
-        if (knobs.tape != lastTape)
-        {
-            lastTape = knobs.tape;
-            tapeCoef = (float) (1.0 - std::exp (-2.0 * pi * (19000.0 - 10000.0 * knobs.tape) / sr));
-        }
-        const float drive = 1.0f + 3.0f * knobs.tape;
-        for (int ch = 0; ch < 2; ++ch)
-        {
-            float* d = ch == 0 ? L : R;
-            float& lp = tapeLp[(size_t) ch];
-            for (int i = 0; i < n; ++i)
-            {
-                lp += (d[i] - lp) * tapeCoef;
-                d[i] = std::tanh (lp * drive) / drive;
-            }
-        }
     }
 
     if (std::abs (kit.bus.outDb) > 0.01f)

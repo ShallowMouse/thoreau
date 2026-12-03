@@ -228,7 +228,29 @@ MainComponent::MainComponent()
                                 (juce::Component*) &pasteButton, (juce::Component*) &clearButton })
         addAndMakeVisible (c);
 
-    grid.onTrackSelected = [this] (int t) { voice.setTrack (t); };
+    grid.onTrackSelected = [this] (int t) { selectTrack (t); };
+    kitView.onSelect = [this] (int t) { selectTrack (t); };
+    kitView.onLearn = [this] (int t) { selectTrack (t); padPanel.learn (t); };
+    kitView.onClearNotes = [this] (int t) { padPanel.clearNotes (t); };
+    padPanel.onEdited = [this] { savePads(); kitView.repaint(); };
+    padPanel.onMessage = [this] (const juce::String& m) { message (m); };
+    triggersPanel.onEdited = [this] { projectEdited(); };
+    // the e-kit set-up is FULLER's (your kit's), not the song's
+    if (auto x = s->getXmlValue ("padTriggers")) project.pads.fromXml (*x);
+    {
+        int n = 0;
+        for (auto* b : { &pageKit, &pagePatterns, &pageTriggers })
+        {
+            b->setClickingTogglesState (true);
+            b->setRadioGroupId (7);
+            const auto pg = (Page) n++;
+            b->onClick = [this, b, pg] { if (b->getToggleState()) showPage (pg); };
+            addAndMakeVisible (b);
+        }
+        pageKit.setTooltip ("The kit: play it, see every hit, set up an e-kit or pads");
+        pagePatterns.setTooltip ("The patterns and the song: FULLER's sequencer");
+        pageTriggers.setTooltip ("Audio triggers: recorded drums in, FULLER's drums out");
+    }
     grid.onEdited = [this] { projectEdited(); refreshPatternBar(); };
     voice.onEdited = [this] { projectEdited(); grid.repaint(); };
     voice.onMessage = [this] (const juce::String& m) { message (m); };
@@ -237,6 +259,7 @@ MainComponent::MainComponent()
     kitPanel.onKitChanged = [this]
     {
         voice.refresh(); grid.repaint(); refreshPatternBar();
+        kitView.refresh(); padPanel.refresh(); triggersPanel.refresh();
         message ("kit: " + kitAt (project.kit).name + " - " + kitAt (project.kit).description);
     };
     kitPanel.onEdited = [this] { projectEdited(); };
@@ -244,6 +267,9 @@ MainComponent::MainComponent()
     addAndMakeVisible (voice);
     addAndMakeVisible (song);
     addAndMakeVisible (kitPanel);
+    addChildComponent (kitView);
+    addChildComponent (padPanel);
+    addChildComponent (triggersPanel);
 
     barOneButton.setTooltip ("Bar 1 starts where the tape is now (stop the tape at the downbeat first)");
     barOneButton.onClick = [this] { setBarOne (engine.getTapePosition()); };
@@ -292,6 +318,16 @@ MainComponent::MainComponent()
 
     setWantsKeyboardFocus (true);
     message ("FULLER " + Updater::currentVersion() + " ready");
+    // (FULLER_KIT=<kit name> loads that kit, for pictures)
+    if (const auto k = juce::SystemStats::getEnvironmentVariable ("FULLER_KIT", {}); k.isNotEmpty())
+        for (int i = 0; i < (int) kits().size(); ++i)
+            if (kits()[(size_t) i].name.equalsIgnoreCase (k))
+                juce::MessageManager::callAsync ([this, i] { project.setKit (i); engine.kitChanged(); afterProjectLoad(); });
+    // the page it was on (FULLER_PAGE=0/1/2 picks one, for pictures)
+    {
+        const auto env = juce::SystemStats::getEnvironmentVariable ("FULLER_PAGE", {});
+        showPage ((Page) juce::jlimit (0, 2, env.isNotEmpty() ? env.getIntValue() : s->getIntValue ("page", 0)));
+    }
     setSize (1400, 860);
     startTimerHz (30);
 }
@@ -320,7 +356,7 @@ void MainComponent::initialiseAudio()
     auto saved = props.getUserSettings()->getXmlValue ("audio");
     // inside MELVILLE: MELVILLE's THOREAU device (patched onto Hawthorne's MELVILLE buses)
     const auto err = melville::attach (deviceManager, "thoreau") ? juce::String()
-                                                                 : deviceManager.initialise (0, 2, saved.get(), true);
+                                                                 : deviceManager.initialise (kTriggerInputs, 2, saved.get(), true);   // (the inputs: the audio triggers)
    #if defined (MELVILLE_HOSTED) && MELVILLE_HOSTED
     // MELVILLE's session file keeps which THOREAU project is open (saved with it)
     melville::addToSession (deviceManager, {
@@ -438,6 +474,38 @@ void MainComponent::loadProject (const juce::File& f)
     message ("opened " + f.getFileNameWithoutExtension());
 }
 
+void MainComponent::showPage (Page p)
+{
+    page = p;
+    const bool pat = p == Page::patterns, kit = p == Page::kit, trig = p == Page::triggers;
+    for (auto* c : { (juce::Component*) &grid, (juce::Component*) &song, (juce::Component*) &lengthBox, (juce::Component*) &resBox,
+                     (juce::Component*) &copyButton, (juce::Component*) &pasteButton, (juce::Component*) &clearButton })
+        c->setVisible (pat);
+    for (auto* b : patternButtons) b->setVisible (pat);
+    for (auto* b : { (juce::Component*) &barOneButton, (juce::Component*) &nudgeEarly, (juce::Component*) &nudgeLate })
+        b->setVisible (pat && ! melville::isHosted());
+    kitView.setVisible (kit);
+    padPanel.setVisible (kit);
+    triggersPanel.setVisible (trig);
+    (kit ? pageKit : pat ? pagePatterns : pageTriggers).setToggleState (true, juce::dontSendNotification);
+    props.getUserSettings()->setValue ("page", (int) p);
+    repaint();
+}
+
+void MainComponent::selectTrack (int t)
+{
+    voice.setTrack (t);
+    kitView.setSelected (t);
+    padPanel.setTrack (t);
+    grid.setSelectedTrack (t);
+}
+
+void MainComponent::savePads()
+{
+    if (auto x = project.pads.toXml())
+        props.getUserSettings()->setValue ("padTriggers", x.get());
+}
+
 void MainComponent::afterProjectLoad()
 {
     props.getUserSettings()->setValue ("lastProject", projectFile.getFullPathName());
@@ -446,6 +514,9 @@ void MainComponent::afterProjectLoad()
     bpbBox.setSelectedId (project.beatsPerBar.load(), juce::dontSendNotification);
     engine.kitChanged();
     kitPanel.refresh();
+    kitView.refresh();
+    padPanel.refresh();
+    triggersPanel.refresh();
     voice.refresh();
     song.refresh();
     refreshPatternBar();
@@ -746,6 +817,7 @@ void MainComponent::timerCallback()
         seenVersion = project.version.load();
         saveDueMs = now + 2000.0;
         song.refresh();
+        kitView.refresh();      // (a drum from another kit changes the picture)
     }
     if (saveDueMs > 0.0 && now >= saveDueMs) saveProject();
 
@@ -822,8 +894,20 @@ void MainComponent::resized()
 
     auto body = r.reduced (12, 8);
     auto bottom = body.removeFromBottom (170);
+    pageTabsArea = body.removeFromTop (34);
+    {
+        auto t = pageTabsArea.withTrimmedBottom (6);
+        pageKit.setBounds (t.removeFromLeft (96).reduced (2, 0));
+        pagePatterns.setBounds (t.removeFromLeft (124).reduced (2, 0));
+        pageTriggers.setBounds (t.removeFromLeft (124).reduced (2, 0));
+    }
     auto side = body.removeFromRight (340);
     body.removeFromRight (10);
+    // the kit page: the kit, and the e-kit set-up for the drum picked
+    kitView.setBounds (body);
+    padPanel.setBounds (side);
+    // the triggers page: all of it
+    triggersPanel.setBounds (body.getUnion (side));
 
     patternBarArea = body.removeFromTop (40);
     {
@@ -848,7 +932,7 @@ void MainComponent::resized()
     if (! syncArea.isEmpty()) side.removeFromTop (10);
     song.setBounds (side);
     for (auto* b : { (juce::Component*) &barOneButton, (juce::Component*) &nudgeEarly, (juce::Component*) &nudgeLate })
-        b->setVisible (! melville::isHosted());
+        b->setVisible (! melville::isHosted() && page == Page::patterns);
     if (! syncArea.isEmpty())
     {
         auto b = syncArea.reduced (24, 12).removeFromBottom (28);
@@ -884,7 +968,8 @@ void MainComponent::paint (juce::Graphics& g)
                                     c.getY() + c.getHeight() * (0.5f + grain.nextFloat() * 0.5f));
             }
         }
-        drawModulePanel (g, patternBarArea.getUnion (gridArea).expanded (6, 4).toFloat(), engine.getPlayMode() == PlayMode::pattern);
+        if (page == Page::patterns)
+            drawModulePanel (g, patternBarArea.getUnion (gridArea).expanded (6, 4).toFloat(), engine.getPlayMode() == PlayMode::pattern);
     }
 
     // header: the bar every part has (THOREAU's is taller: its transport lives in it)
@@ -924,7 +1009,7 @@ void MainComponent::paint (juce::Graphics& g)
     g.setFont (heading (11.0f));
 
     // sync panel (standalone only: the link to Hawthorne)
-    if (! syncArea.isEmpty())
+    if (! syncArea.isEmpty() && page == Page::patterns)
     {
         const bool tape = engine.getClockSource() == ClockSource::hawthorne;
         drawModulePanel (g, syncArea.toFloat(), tape);

@@ -81,6 +81,7 @@ VoicePanel::VoicePanel (DrumEngine& e) : engine (e)
         auto& tr = engine.project.tracks[(size_t) track];
         if (tr.pieceKit.load() == k) return;
         tr.pieceKit = (k == engine.project.kit.load()) ? -1 : k;
+        engine.kitChanged();          // (what it is in the kit may have changed: a tom, a cymbal)
         engine.project.changed();
         if (onEdited) onEdited();
         refresh();

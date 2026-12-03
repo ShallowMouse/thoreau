@@ -8,7 +8,7 @@ namespace thoreau
 {
 
 //==============================================================================
-/** The kit: which one, and its mics and bus (CLOSE, OVERHEADS, ROOM, COMP, TAPE). */
+/** The kit: which one, and its outputs (as a real kit's or drum machine's: no mixer here, the desk mixes). */
 class KitPanel : public juce::Component
 {
 public:
@@ -26,11 +26,7 @@ public:
 private:
     DrumEngine& engine;
     juce::ComboBox kitBox;
-    std::array<juce::Slider, 5> knobs;
-    juce::Rectangle<int> titleArea, descArea, knobArea;
-    static const char* const labels[5];
-
-    void write (int knob, double value);
+    juce::Rectangle<int> titleArea, descArea, outsArea;
 };
 
 } // namespace thoreau

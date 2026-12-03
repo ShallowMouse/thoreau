@@ -49,6 +49,7 @@ void StepGrid::setStep (int t, int s, int v)
     auto& cell = engine.project.patterns[(size_t) pattern].steps[(size_t) t][(size_t) s];
     if (cell.load() == v) return;
     cell = (uint8_t) v;
+    engine.project.patterns[(size_t) pattern].clearFeel (t, s);       // (set by hand: on the step, at its level)
     engine.project.changed();
     if (onEdited) onEdited();
     repaint (stepArea (t, s).expanded (8));     // (with its LED's glow)
@@ -227,7 +228,15 @@ void StepGrid::paint (juce::Graphics& g)
             }
             else
             {
-                const float level = v == 1 ? 0.45f : v == 2 ? 0.85f : 1.0f;
+                const int played = pt.vel[(size_t) t][(size_t) s].load();
+                const float level = played > 0 ? juce::jmap ((float) played / 127.0f, 0.3f, 1.0f) : v == 1 ? 0.45f : v == 2 ? 0.85f : 1.0f;
+                // played in early or late: a tick under the LED, off centre the way it was
+                if (const int nd = pt.nudge[(size_t) t][(size_t) s].load(); nd != 0)
+                {
+                    const float x = r.getCentreX() + (float) nd / 64.0f * r.getWidth() * 0.45f;
+                    g.setColour (colour.withAlpha (0.9f));
+                    g.fillRoundedRectangle (juce::Rectangle<float> (3.0f, juce::jmin (8.0f, r.getHeight() * 0.18f)).withCentre ({ x, r.getBottom() - r.getHeight() * 0.18f }), 1.0f);
+                }
                 g.setGradientFill (juce::ColourGradient (colour.withAlpha (0.5f * level), c.x, c.y, colour.withAlpha (0.0f), c.x + rad * (v == 3 ? 4.0f : 2.6f), c.y, true));
                 g.fillEllipse (c.x - rad * 4.0f, c.y - rad * 4.0f, rad * 8.0f, rad * 8.0f);
                 g.setColour (colour.withMultipliedBrightness (0.45f + 0.55f * level));

@@ -94,14 +94,35 @@ struct Pattern
     std::atomic<int> length { 16 };                 // steps
     std::atomic<int> stepsPerBeat { 4 };            // 4 = 16ths, 3 = 8th triplets, 2 = 8ths, 8 = 32nds
     std::array<std::array<std::atomic<uint8_t>, kMaxSteps>, kTracks> steps;
+    // the feel of a step played in (live record): its exact velocity (1..127; 0 = by its level) and how
+    // early or late it was (-64..63 = half a step early .. half a step late). Cleared when the step's edited.
+    std::array<std::array<std::atomic<uint8_t>, kMaxSteps>, kTracks> vel;
+    std::array<std::array<std::atomic<int8_t>, kMaxSteps>, kTracks> nudge;
 
     Pattern() { clear(); }
-    void clear() noexcept { for (auto& t : steps) for (auto& s : t) s.store (0); }
+    void clear() noexcept
+    {
+        for (auto& t : steps) for (auto& s : t) s.store (0);
+        for (auto& t : vel) for (auto& s : t) s.store (0);
+        for (auto& t : nudge) for (auto& s : t) s.store (0);
+    }
+    void clearFeel (int t, int s) noexcept { vel[(size_t) t][(size_t) s] = 0; nudge[(size_t) t][(size_t) s] = 0; }
+    /** The velocity a step plays at. */
+    float velocityAt (int t, int s) const noexcept
+    {
+        const int v = vel[(size_t) t][(size_t) s].load (std::memory_order_relaxed);
+        return v > 0 ? (float) v / 127.0f : stepVelocity (steps[(size_t) t][(size_t) s].load (std::memory_order_relaxed));
+    }
     bool isEmpty() const noexcept { for (auto& t : steps) for (auto& s : t) if (s.load() != 0) return false; return true; }
     void copyFrom (const Pattern& o) noexcept
     {
         length = o.length.load(); stepsPerBeat = o.stepsPerBeat.load();
-        for (int t = 0; t < kTracks; ++t) for (int s = 0; s < kMaxSteps; ++s) steps[(size_t) t][(size_t) s] = o.steps[(size_t) t][(size_t) s].load();
+        for (int t = 0; t < kTracks; ++t) for (int s = 0; s < kMaxSteps; ++s)
+        {
+            steps[(size_t) t][(size_t) s] = o.steps[(size_t) t][(size_t) s].load();
+            vel[(size_t) t][(size_t) s] = o.vel[(size_t) t][(size_t) s].load();
+            nudge[(size_t) t][(size_t) s] = o.nudge[(size_t) t][(size_t) s].load();
+        }
     }
     /** Length in beats. */
     double beats() const noexcept { return (double) juce::jmax (1, length.load()) / (double) juce::jmax (1, stepsPerBeat.load()); }
@@ -133,6 +154,12 @@ public:
     /** Message thread: change kit. Each drum's sound knobs, level, pan and MIDI note go back to
         the kit's, as do the kit knobs. Patterns, mutes / solos and loaded samples stay. */
     void setKit (int kitIndex);
+    /** Your own kit: the kit it's built on, each pad's drum (its kit, sound knobs, sample, note) and the
+        mix (levels, pans, overheads, room). Saved in your library, loaded into any project. */
+    std::unique_ptr<juce::XmlElement> userKitToXml (const juce::String& name) const;
+    juce::String userKitName;           // (message thread) the kit of yours this started from, if any
+    /** Message thread: loads one (the engine's kitChanged() after). False if it isn't one. */
+    bool loadUserKit (const juce::XmlElement&, juce::String& error);
     /** Puts a kit's starter beat in pattern `a` and its fill in `b` (and its tempo and swing). */
     void loadGroove (int kitIndex, int a, int b);
     /** What a pad plays (any thread). */

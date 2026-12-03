@@ -266,6 +266,9 @@ MainComponent::MainComponent()
         message ("kit: " + kitAt (project.kit).name + " - " + kitAt (project.kit).description);
     };
     kitPanel.onEdited = [this] { projectEdited(); };
+    kitPanel.onMessage = [this] (const juce::String& m) { message (m); };
+    kitPanel.library = props.getUserSettings()->getFile().getParentDirectory().getChildFile ("Kits");
+    kitPanel.refresh();
     addAndMakeVisible (grid);
     addAndMakeVisible (voice);
     addAndMakeVisible (song);
@@ -814,8 +817,11 @@ void MainComponent::timerCallback()
     bool rec = false;
     while (engine.popRecordedHit (h))
     {
-        auto& cell = project.patterns[(size_t) h.pattern].steps[(size_t) h.track][(size_t) h.step];
+        auto& pt = project.patterns[(size_t) h.pattern];
+        auto& cell = pt.steps[(size_t) h.track][(size_t) h.step];
         cell = (uint8_t) juce::jmax ((int) cell.load(), h.value);
+        pt.vel[(size_t) h.track][(size_t) h.step] = (uint8_t) h.vel;          // (as played)
+        pt.nudge[(size_t) h.track][(size_t) h.step] = (int8_t) h.nudge;
         rec = true;
     }
     if (rec) { projectEdited(); grid.repaint(); refreshPatternBar(); }

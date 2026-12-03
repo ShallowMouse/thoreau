@@ -663,8 +663,105 @@ static void testTriggers()
         CHECK (std::abs (found[1].first - found[0].first - expect) <= 1, "trigger timing (blocks %d %d)", found[0].first, found[1].first);
     }
 
+    // a cymbal grabbed (poly aftertouch) stops ringing
+    {
+        const int crash = roles.find (Role::crash);
+        CHECK (crash >= 0, "the default kit has a crash");
+        e.audition (crash, 1.0f);
+        for (int b = 0; b < 4; ++b) block (false);
+        e.popKitHit (crash);
+        auto loudness = [&] { float pk = 0; for (int b = 0; b < 8; ++b) { block (false); pk = juce::jmax (pk, out.getMagnitude (0, 0, 512)); } return pk; };
+        const float ringing = loudness();
+        const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
+        auto at = juce::MidiMessage::aftertouchChange (10, pr.tracks[(size_t) crash].midiNote.load(), 127);
+        at.setTimeStamp (now);
+        e.handleIncomingMidiMessage (nullptr, at);
+        for (int b = 0; b < 10; ++b) block (false);
+        const float after = loudness();
+        CHECK (after < ringing * 0.25f, "choke (the room still rings a little): the crash still rings (%.4f, was %.4f)", after, ringing);
+    }
+    // where it was hit: CC 16 before the snare reaches its tone
+    {
+        const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
+        auto cc = juce::MidiMessage::controllerEvent (10, 16, 127);
+        cc.setTimeStamp (now);
+        e.handleIncomingMidiMessage (nullptr, cc);
+        block (false);
+        CHECK (e.getSnarePosition() > 0.99f, "snare position heard (%.2f)", e.getSnarePosition());
+    }
+
     // a drum machine has no overheads or room: silent stems
     CHECK (! KitBus::hasMics (analogKit()) && KitBus::hasMics (defaultKit()), "which kits have mics");
+}
+
+//==============================================================================
+// [8] Steps played in keep their feel; your own kits save and load
+static void testFeelAndKits()
+{
+    std::printf ("[8] played-in feel, your own kits\n");
+    // a step 1/4 of a step late, at velocity 64: plays there, that hard
+    Project pr;
+    for (auto& p : pr.patterns) p.clear();
+    auto& pt = pr.patterns[0];
+    pt.length = 16; pt.stepsPerBeat = 4;
+    pt.steps[1][4] = 2;
+    pt.vel[1][4] = 64;
+    pt.nudge[1][4] = 32;
+    pr.swing = 50.0f;
+    std::vector<Sequencer::Hit> hits;
+    Sequencer::hitsInPattern (pr, 0, 0.0, 0.0, 4.0, [&] (const Sequencer::Hit& h) { hits.push_back (h); });
+    CHECK (hits.size() == 1, "%d hits", (int) hits.size());
+    if (! hits.empty())
+    {
+        CHECK (std::abs (hits[0].beat - (1.0 + 0.25 / 4.0)) < 1e-6, "late step at beat %.4f", hits[0].beat);
+        CHECK (std::abs (hits[0].velocity - 64.0f / 127.0f) < 1e-4f, "played velocity %.3f", hits[0].velocity);
+    }
+    // an early first step stays in its pass (not before the pattern starts)
+    pt.steps[0][0] = 3; pt.nudge[0][0] = -40;
+    hits.clear();
+    Sequencer::hitsInPattern (pr, 0, 0.0, 0.0, 4.0, [&] (const Sequencer::Hit& h) { if (h.track == 0) hits.push_back (h); });
+    CHECK (hits.size() == 1 && hits[0].beat >= 0.0, "early first step");
+    // ... and saves
+    {
+        Project copy;
+        juce::String err;
+        copy.fromXml (*pr.toXml(), err);
+        CHECK (copy.patterns[0].vel[1][4].load() == 64 && copy.patterns[0].nudge[1][4].load() == 32 && copy.patterns[0].nudge[0][0].load() == -40, "feel saved");
+    }
+    // live record: a hit just after a step keeps how late it was
+    {
+        Project lp;
+        for (auto& p : lp.patterns) p.clear();
+        DrumEngine e (lp);
+        e.prepare (kSR, 512, 0);
+        e.setRecording (true);
+        e.play();
+        juce::AudioBuffer<float> out (2, 512);
+        e.process (out.getArrayOfWritePointers(), 2, 512);       // (rolling)
+        e.audition (0, 0.5f);
+        e.process (out.getArrayOfWritePointers(), 2, 512);
+        DrumEngine::RecordedHit h {};
+        const bool got = e.popRecordedHit (h);
+        CHECK (got && h.vel > 55 && h.vel < 70 && h.track == 0, "recorded hit (vel %d nudge %d)", h.vel, h.nudge);
+    }
+
+    // your own kit: a snare from another kit, tuned, a different level - saved and back
+    {
+        Project a;
+        a.setKit (defaultKit());
+        a.tracks[1].pieceKit = analogKit();
+        a.tracks[1].tune = 3.0f;
+        a.tracks[1].levelDb = -7.5f;
+        auto xml = a.userKitToXml ("MY KIT");
+        Project b;
+        b.setKit (analogKit());
+        juce::String err;
+        CHECK (b.loadUserKit (*xml, err), "loading a kit: %s", err.toRawUTF8());
+        CHECK (b.kit.load() == defaultKit() && b.tracks[1].pieceKit.load() == analogKit() && b.tracks[1].tune.load() == 3.0f
+               && std::abs (b.tracks[1].levelDb.load() + 7.5f) < 1e-4f && b.userKitName == "MY KIT", "your kit comes back as it was");
+        b.setKit (defaultKit());
+        CHECK (b.userKitName.isEmpty(), "a built-in kit isn't yours");
+    }
 }
 
 int main()
@@ -750,6 +847,7 @@ int main()
     testKitRoomsAndBus();
     testHats();
     testTriggers();
+    testFeelAndKits();
    #if THOREAU_HAVE_HAWTHORNE
     testTapeSyncEndToEnd();
    #else

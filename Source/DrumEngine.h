@@ -31,15 +31,21 @@ struct Sequencer
         const int spb = juce::jmax (1, pt.stepsPerBeat.load());
         const double shift = swingShift (pr, spb);
         const double a = (from - patternStart) * spb, b = (to - patternStart) * spb;
-        for (auto g = (juce::int64) std::floor (a) - 1; (double) g < b; ++g)
+        for (auto g = (juce::int64) std::floor (a) - 1; (double) g < b + 1.0; ++g)
         {
             if (g < 0) continue;
             const int step = (int) (g % len);
-            const double beat = patternStart + ((double) g + ((step & 1) ? shift : 0.0)) / spb;
-            if (beat < from || beat >= to) continue;
+            const double grid = patternStart + ((double) g + ((step & 1) ? shift : 0.0)) / spb;
+            // a step played in early or late keeps it (within its pass of the pattern)
+            const double passStart = patternStart + (double) (g / len * len) / spb, passEnd = passStart + (double) len / spb;
             for (int t = 0; t < kTracks; ++t)
-                if (const int v = pt.steps[(size_t) t][(size_t) step].load(std::memory_order_relaxed))
-                    fn (Hit { t, stepVelocity (v), beat, pattern, step });
+                if (pt.steps[(size_t) t][(size_t) step].load (std::memory_order_relaxed) != 0)
+                {
+                    const int nd = pt.nudge[(size_t) t][(size_t) step].load (std::memory_order_relaxed);
+                    const double beat = nd == 0 ? grid : juce::jlimit (passStart, passEnd - 1.0e-6, grid + (double) nd / 128.0 / spb);
+                    if (beat < from || beat >= to) continue;
+                    fn (Hit { t, pt.velocityAt (t, step), beat, pattern, step });
+                }
         }
     }
 
@@ -122,7 +128,7 @@ public:
     /** Live record: pads / MIDI played while rolling go into the pattern, on the nearest step. */
     void setRecording (bool r) noexcept        { liveRecord = r; }
     bool isLiveRecording() const noexcept      { return liveRecord.load(); }
-    struct RecordedHit { int pattern, step, track, value; };
+    struct RecordedHit { int pattern, step, track, value, vel, nudge; };
     bool popRecordedHit (RecordedHit&);
 
     //==========================================================================
@@ -141,6 +147,9 @@ public:
     int getLearntNote() const noexcept         { return learnt.load(); }
     /** The hi-hat pedal: 0 closed .. 1 open (1 until the e-kit sends its pedal). */
     float getHatOpenness() const noexcept      { return hatOpen.load(); }
+    /** Where the e-kit last said the snare / ride was hit (0 centre .. 1 edge; -1 = it doesn't say). */
+    float getSnarePosition() const noexcept    { return snarePos.load(); }
+    float getRidePosition() const noexcept     { return ridePos.load(); }
     bool hasHatPedal() const noexcept          { return hatPedalSeen.load(); }
     /** Hits for the kit view (velocity, since last asked). */
     float popKitHit (int t) noexcept           { return kitHit[(size_t) t].exchange (0.0f); }
@@ -202,7 +211,8 @@ private:
         std::array<Voice, 2> v; int next = 0;            // analogue synth / samples
         std::array<AcousticDrum, 2> drums; int cur = 0;  // acoustic: one rings on while a changed sound starts
     };
-    void trigger (int track, float velocity, double onset, float decayScale = 1.0f) noexcept;
+    void trigger (int track, float velocity, double onset, float decayScale = 1.0f, float toneShift = 0.0f) noexcept;
+    void chokeNote (int note, double onset) noexcept;
     void chokeTrack (int track, double at, double seconds) noexcept;
     void playNote (int note, float velocity, double onset, double beat) noexcept;
     void hatPedal (float value, double onset, double beat) noexcept;
@@ -261,6 +271,9 @@ private:
     // e-kit
     std::atomic<int> learning { -1 }, learnt { -1 };
     std::atomic<int> hatClosed { -1 }, hatOpenPad { -1 }, hatPedalPad { -1 };   // (from the kit's roles)
+    std::array<std::atomic<int>, kTracks> padRole {};      // (Role, as int)
+    // where on the drum the e-kit says it was hit (Roland: CC 16 snare, CC 17 ride; 0 centre .. 1 edge; -1 never said)
+    std::atomic<float> snarePos { -1.0f }, ridePos { -1.0f };
     std::atomic<float> hatOpen { 1.0f };
     std::atomic<bool> hatPedalSeen { false };
     double hatOpenSince = -1.0;          // (audio thread: when the pedal was last up, in samples)

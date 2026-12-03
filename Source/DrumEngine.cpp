@@ -163,6 +163,7 @@ void DrumEngine::kitChanged()
     hatClosed = k.find (Role::hatClosed);
     hatOpenPad = k.find (Role::hatOpen);
     hatPedalPad = k.find (Role::hatPedal);
+    for (int t = 0; t < kTracks; ++t) padRole[(size_t) t] = (int) k.role[(size_t) t];
 }
 
 void DrumEngine::handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage& m)
@@ -194,7 +195,7 @@ void DrumEngine::chokeTrack (int track, double at, double seconds) noexcept
     for (auto& d : other.drums) if (d.isActive()) d.choke (at, seconds);
 }
 
-void DrumEngine::trigger (int track, float velocity, double onset, float decayScale) noexcept
+void DrumEngine::trigger (int track, float velocity, double onset, float decayScale, float toneShift) noexcept
 {
     auto& tr = project.tracks[(size_t) track];
     auto& tv = voices[(size_t) track];
@@ -202,6 +203,7 @@ void DrumEngine::trigger (int track, float velocity, double onset, float decaySc
     const auto* sample = tr.sample.load();
     auto params = tr.voiceParams();
     params.decay *= decayScale;              // (a half-open hat: the pedal shortens it)
+    params.tone = juce::jlimit (0.0f, 1.0f, params.tone + toneShift);   // (where the e-kit says it was hit)
     params.style = slot.model.kind == Kind::analog ? slot.model.analogStyle : 0;
     const double at = juce::jmax (0.0, onset);
 
@@ -280,8 +282,31 @@ void DrumEngine::playNote (int note, float velocity, double onset, double beat) 
         if ((played >> target) & 1u) continue;
         played |= 1u << target;
         const float v = project.pads.pads[(size_t) target].shape (velocity);
-        trigger (target, v, onset, decayScale);
+        // where it was hit: a snare or tom brighter and thinner out towards the edge; a ride pingier
+        // near the bell, washier at the edge
+        float shift = 0.0f;
+        const auto role = (Role) padRole[(size_t) target].load (std::memory_order_relaxed);
+        if (const float sp = snarePos.load (std::memory_order_relaxed); sp >= 0.0f && (role == Role::snare || role == Role::tom))
+            shift = 0.4f * (sp - 0.3f);
+        else if (const float rp = ridePos.load (std::memory_order_relaxed); rp >= 0.0f && role == Role::ride)
+            shift = 0.35f * (0.4f - rp);
+        trigger (target, v, onset, decayScale, shift);
         recordHit (target, v, beat);
+    }
+}
+
+void DrumEngine::chokeNote (int note, double onset) noexcept
+{
+    // the cymbals (and hats) that note plays
+    const bool padsOnly = project.pads.padsOnly.load (std::memory_order_relaxed);
+    for (int t = 0; t < kTracks; ++t)
+    {
+        const bool own = ! padsOnly && project.tracks[(size_t) t].midiNote.load (std::memory_order_relaxed) == note;
+        if (! own && ! project.pads.pads[(size_t) t].has (note)) continue;
+        const auto role = (Role) padRole[(size_t) t].load (std::memory_order_relaxed);
+        const bool metal = role == Role::crash || role == Role::ride || role == Role::rideBell || role == Role::china
+                        || role == Role::splash || role == Role::hatOpen || role == Role::hatClosed || isMetal (project.slotFor (t).model.kind);
+        if (metal) chokeTrack (t, juce::jmax (0.0, onset), 0.05);
     }
 }
 
@@ -441,12 +466,17 @@ void DrumEngine::recordHit (int track, float velocity, double beat) noexcept
     const auto& pt = project.patterns[(size_t) pattern];
     const int spb = juce::jmax (1, pt.stepsPerBeat.load());
     const int len = juce::jmax (1, pt.length.load());
-    auto g = (juce::int64) std::llround ((beat - start) * spb);
+    const double pos = (beat - start) * spb;
+    auto g = (juce::int64) std::llround (pos);
     const int step = (int) (((g % len) + len) % len);
     const int value = velocity > 0.9f ? 3 : velocity > 0.55f ? 2 : 1;
+    // the feel: exactly how hard, and how far off the step (swing allowed for)
+    const double swungGrid = (double) g + ((step & 1) ? Sequencer::swingShift (project, spb) : 0.0);
+    const int nudge = juce::jlimit (-64, 63, (int) std::lround ((pos - swungGrid) * 128.0));
+    const int vel = juce::jlimit (1, 127, (int) std::lround (velocity * 127.0f));
 
     const auto scope = recordFifo.write (1);
-    if (scope.blockSize1 > 0) recorded[(size_t) scope.startIndex1] = { pattern, step, track, value };
+    if (scope.blockSize1 > 0) recorded[(size_t) scope.startIndex1] = { pattern, step, track, value, vel, nudge };
 }
 
 void DrumEngine::renderChunk (float* const* outputs, int numOutputs, int start, int n) noexcept
@@ -552,6 +582,12 @@ void DrumEngine::renderChunk (float* const* outputs, int numOutputs, int start, 
             playNote (m.getNoteNumber(), m.getFloatVelocity(), onset, beat);
         else if (m.isController() && m.getControllerNumber() == project.pads.hatCC.load (std::memory_order_relaxed))
             hatPedal ((float) m.getControllerValue() / 127.0f, onset, beat);
+        else if (m.isController() && m.getControllerNumber() == 16)
+            snarePos = (float) m.getControllerValue() / 127.0f;
+        else if (m.isController() && m.getControllerNumber() == 17)
+            ridePos = (float) m.getControllerValue() / 127.0f;
+        else if (m.isAftertouch() && m.getAfterTouchValue() >= 64)
+            chokeNote (m.getNoteNumber(), onset);         // a cymbal grabbed: it stops
     }
 
     // audio in -> drums

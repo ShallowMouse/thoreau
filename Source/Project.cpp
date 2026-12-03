@@ -83,6 +83,7 @@ void Project::collectGarbage()
 //==============================================================================
 void Project::setKit (int k)
 {
+    userKitName = {};
     k = juce::jlimit (0, (int) kits().size() - 1, k);
     const auto& def = kitAt (k);
     kit = k;
@@ -153,6 +154,7 @@ std::unique_ptr<juce::XmlElement> Project::toXml() const
     auto root = std::make_unique<juce::XmlElement> ("ThoreauProject");
     root->setAttribute ("formatVersion", 2);
     root->setAttribute ("kit", kitAt (kit.load()).name);
+    if (userKitName.isNotEmpty()) root->setAttribute ("userKit", userKitName);
     root->setAttribute ("closeDb", (double) closeDb.load());
     root->setAttribute ("ohDb", (double) ohDb.load());
     root->setAttribute ("roomDb", (double) roomDb.load());
@@ -206,6 +208,17 @@ std::unique_ptr<juce::XmlElement> Project::toXml() const
                 auto* r = e->createNewChildElement ("Row");
                 r->setAttribute ("track", t);
                 r->setAttribute ("steps", row);
+                // the feel of steps played in: two hex digits a step (velocity; nudge + 64)
+                juce::String vels, nudges;
+                bool feel = false;
+                for (int s = 0; s < pt.length.load(); ++s)
+                {
+                    const int v = pt.vel[(size_t) t][(size_t) s].load(), nd = pt.nudge[(size_t) t][(size_t) s].load();
+                    feel = feel || v != 0 || nd != 0;
+                    vels << juce::String::toHexString (v).paddedLeft ('0', 2);
+                    nudges << juce::String::toHexString (nd + 64).paddedLeft ('0', 2);
+                }
+                if (feel) { r->setAttribute ("vel", vels); r->setAttribute ("nudge", nudges); }
             }
         }
     }
@@ -267,6 +280,7 @@ bool Project::fromXml (const juce::XmlElement& root, juce::String& error)
     swing = (float) juce::jlimit (50.0, 75.0, root.getDoubleAttribute ("swing", 50.0));
     masterDb = (float) juce::jlimit (-60.0, 6.0, root.getDoubleAttribute ("masterDb", 0.0));
     songLoops = root.getBoolAttribute ("songLoops", false);
+    userKitName = root.getStringAttribute ("userKit");
 
     juce::StringArray missing;
     if (auto* kit = root.getChildByName ("Kit"))
@@ -312,6 +326,11 @@ bool Project::fromXml (const juce::XmlElement& root, juce::String& error)
                 const auto row = r->getStringAttribute ("steps");
                 for (int s = 0; s < juce::jmin (row.length(), kMaxSteps); ++s)
                     pt.steps[(size_t) t][(size_t) s] = (uint8_t) juce::jlimit (0, 3, (int) (row[s] - '0'));
+                const auto vels = r->getStringAttribute ("vel"), nudges = r->getStringAttribute ("nudge");
+                for (int s = 0; s < juce::jmin (vels.length() / 2, kMaxSteps); ++s)
+                    pt.vel[(size_t) t][(size_t) s] = (uint8_t) juce::jlimit (0, 127, vels.substring (s * 2, s * 2 + 2).getHexValue32());
+                for (int s = 0; s < juce::jmin (nudges.length() / 2, kMaxSteps); ++s)
+                    pt.nudge[(size_t) t][(size_t) s] = (int8_t) juce::jlimit (-64, 63, nudges.substring (s * 2, s * 2 + 2).getHexValue32() - 64);
             }
         }
 
@@ -401,6 +420,73 @@ void PadTriggers::fromXml (const juce::XmlElement& root)
         p.curve = (float) juce::jlimit (-1.0, 1.0, e->getDoubleAttribute ("curve", 0.0));
         p.floor = (float) juce::jlimit (0.0, 0.9, e->getDoubleAttribute ("floor", 0.0));
     }
+}
+
+//==============================================================================
+std::unique_ptr<juce::XmlElement> Project::userKitToXml (const juce::String& name) const
+{
+    auto root = std::make_unique<juce::XmlElement> ("FullerKit");
+    root->setAttribute ("name", name);
+    root->setAttribute ("base", kitAt (kit.load()).name);
+    root->setAttribute ("ohDb", (double) ohDb.load());
+    root->setAttribute ("roomDb", (double) roomDb.load());
+    for (int t = 0; t < kTracks; ++t)
+    {
+        const auto& tr = tracks[(size_t) t];
+        auto* e = root->createNewChildElement ("Pad");
+        e->setAttribute ("index", t);
+        if (tr.pieceKit.load() >= 0) e->setAttribute ("from", kitAt (tr.pieceKit.load()).name);
+        e->setAttribute ("tune", (double) tr.tune.load());
+        e->setAttribute ("decay", (double) tr.decay.load());
+        e->setAttribute ("tone", (double) tr.tone.load());
+        e->setAttribute ("snap", (double) tr.snap.load());
+        e->setAttribute ("level", (double) tr.levelDb.load());
+        e->setAttribute ("pan", (double) tr.pan.load());
+        e->setAttribute ("note", tr.midiNote.load());
+        const auto f = getSampleFile (t);
+        if (f != juce::File()) e->setAttribute ("sample", f.getFullPathName());
+    }
+    return root;
+}
+
+bool Project::loadUserKit (const juce::XmlElement& root, juce::String& error)
+{
+    if (! root.hasTagName ("FullerKit")) { error = "Not a FULLER kit."; return false; }
+    auto findKit = [] (const juce::String& name)
+    {
+        for (int i = 0; i < (int) kits().size(); ++i) if (kits()[(size_t) i].name == name) return i;
+        return -1;
+    };
+    const int base = findKit (root.getStringAttribute ("base"));
+    if (base < 0) { error = "Its kit (" + root.getStringAttribute ("base") + ") isn't in this FULLER."; return false; }
+    setKit (base);
+    userKitName = root.getStringAttribute ("name");
+    ohDb   = (float) juce::jlimit (-60.0, 12.0, root.getDoubleAttribute ("ohDb", ohDb.load()));
+    roomDb = (float) juce::jlimit (-60.0, 12.0, root.getDoubleAttribute ("roomDb", roomDb.load()));
+    juce::StringArray missing;
+    for (auto* e : root.getChildWithTagNameIterator ("Pad"))
+    {
+        const int t = e->getIntAttribute ("index", -1);
+        if (! juce::isPositiveAndBelow (t, kTracks)) continue;
+        auto& tr = tracks[(size_t) t];
+        tr.pieceKit = e->hasAttribute ("from") ? findKit (e->getStringAttribute ("from")) : -1;
+        tr.tune  = (float) juce::jlimit (-12.0, 12.0, e->getDoubleAttribute ("tune", 0.0));
+        tr.decay = (float) juce::jlimit (0.0, 1.0, e->getDoubleAttribute ("decay", 0.5));
+        tr.tone  = (float) juce::jlimit (0.0, 1.0, e->getDoubleAttribute ("tone", 0.5));
+        tr.snap  = (float) juce::jlimit (0.0, 1.0, e->getDoubleAttribute ("snap", 0.5));
+        tr.levelDb = (float) juce::jlimit (-60.0, 6.0, e->getDoubleAttribute ("level", tr.levelDb.load()));
+        tr.pan   = (float) juce::jlimit (-1.0, 1.0, e->getDoubleAttribute ("pan", tr.pan.load()));
+        tr.midiNote = juce::jlimit (0, 127, e->getIntAttribute ("note", tr.midiNote.load()));
+        clearSample (t);
+        if (const auto path = e->getStringAttribute ("sample"); path.isNotEmpty())
+        {
+            juce::String err;
+            if (! loadSample (t, juce::File (path), err)) missing.add (juce::File (path).getFileName());
+        }
+    }
+    if (! missing.isEmpty()) error = "Some of its samples couldn't be found: " + missing.joinIntoString (", ");
+    changed();
+    return true;
 }
 
 } // namespace thoreau

@@ -1,4 +1,5 @@
 #include "KitView.h"
+#include "Wear.h"
 
 namespace thoreau
 {
@@ -368,6 +369,13 @@ void KitView::drawMachine (juce::Graphics& g) const
     juce::ColourGradient pl (style.plateHi, 0.0f, plate.getY(), style.plate, 0.0f, plate.getBottom(), false);
     g.setGradientFill (pl);
     g.fillRoundedRectangle (plate, 12.0f);
+    {
+        // a few years of use (the panel's own)
+        juce::Graphics::ScopedSaveState s (g);
+        juce::Path pp; pp.addRoundedRectangle (plate, 12.0f);
+        g.reduceClipRegion (pp);
+        wear::apply (g, plate, (float) (kit.name.hashCode() & 0xff) / 256.0f, 1.3f);
+    }
     g.setColour (juce::Colours::black.withAlpha (0.5f));
     g.drawRoundedRectangle (plate, 12.0f, 2.0f);
     for (auto pnt : { plate.getTopLeft() + juce::Point<float> (24.0f, 24.0f), plate.getTopRight() + juce::Point<float> (-24.0f, 24.0f),

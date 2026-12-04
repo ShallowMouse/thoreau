@@ -7,6 +7,8 @@
 // proud of the panel, lamps behind glass and the LED ladders of a meter. Everything is drawn
 // with paths and gradients (or a texture made at twice the size), so it stays sharp at any scale.
 
+#include "Wear.h"
+
 namespace Pequod::hw
 {
     /** A speckled powder-coat texture (made once). */
@@ -43,6 +45,7 @@ namespace Pequod::hw
         g.setFillType (juce::FillType (speckle(), juce::AffineTransform::translation (std::floor (r.getX()), std::floor (r.getY()))));
         g.fillRect (r);
         g.restoreState();
+        wear::apply (g, r, r.getX() * 0.013f + r.getY() * 0.031f);       // (lightly used)
         g.setColour (juce::Colours::white.withAlpha (0.10f));
         g.drawHorizontalLine ((int) r.getY(), r.getX() + corner, r.getRight() - corner);
         g.setColour (juce::Colours::black.withAlpha (0.55f));

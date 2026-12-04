@@ -278,6 +278,7 @@ private:
     std::atomic<bool> hatPedalSeen { false };
     double hatOpenSince = -1.0;          // (audio thread: when the pedal was last up, in samples)
     juce::int64 sampleClock = 0;
+    juce::int64 quietSamples = 0;        // (audio thread: how long nothing has sounded)
 
     // audio triggers (audio thread)
     struct Detector

@@ -766,6 +766,23 @@ static void testFeelAndKits()
 
 int main()
 {
+    // (FULLER_BENCH: time FULLER idling, a few seconds of blocks of 128)
+    if (std::getenv ("FULLER_BENCH") != nullptr)
+    {
+        Project pr;
+        pr.setKit (defaultKit());
+        DrumEngine e (pr);
+        e.prepare (kSR, 128, 0);
+        e.kitChanged();
+        juce::AudioBuffer<float> out (2, 128);
+        const auto t0 = juce::Time::getMillisecondCounterHiRes();
+        const int blocks = std::atoi (std::getenv ("FULLER_BENCH")) > 0 ? std::atoi (std::getenv ("FULLER_BENCH")) : 20000;
+        for (int b = 0; b < blocks; ++b) e.process (out.getArrayOfWritePointers(), 2, 128);
+        const auto ms = juce::Time::getMillisecondCounterHiRes() - t0;
+        std::printf ("FULLER idle: %.1f us a block of 128\n", ms * 1000.0 / blocks);
+        return 0;
+    }
+
     juce::ScopedJuceInitialiser_GUI init;
     const auto demo = juce::SystemStats::getEnvironmentVariable ("THOREAU_DEMO", {});
     if (demo.isNotEmpty())

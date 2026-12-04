@@ -42,6 +42,13 @@ public:
     static bool hasMics (int kitIndex) { return kitAt (kitIndex).acoustic; }
 
     const float* overheadStem (int ch) const noexcept { return ohBuf.getReadPointer (ch & 1); }
+    /** Nothing playing and every tail gone: silence out, without running the mics, room and bus. */
+    void silence (float* mixL, float* mixR, int n) noexcept
+    {
+        juce::FloatVectorOperations::clear (mixL, n);
+        juce::FloatVectorOperations::clear (mixR, n);
+        ohBuf.clear (0, n); roomBuf.clear (0, n);
+    }
     const float* roomStem (int ch) const noexcept     { return roomBuf.getReadPointer (ch & 1); }
 
     /** The impulse response of a kit's room (also used by the tests). */

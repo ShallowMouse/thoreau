@@ -642,7 +642,17 @@ void DrumEngine::renderChunk (float* const* outputs, int numOutputs, int start, 
     ml.roomDb = project.roomDb.load (std::memory_order_relaxed);
     ml.oh = ! project.ohMute.load (std::memory_order_relaxed);
     ml.room = ! project.roomMute.load (std::memory_order_relaxed);
-    bus.process (trackPtrs.data(), sends, ml, mixBuf.getWritePointer (0), mixBuf.getWritePointer (1), n);
+    // nothing has sounded for a while (every room and echo tail long gone): skip the mics, room and
+    // bus - FULLER sitting idle was most of MELVILLE's audio work
+    bool anySound = false;
+    for (int t = 0; t < kTracks && ! anySound; ++t)
+        anySound = juce::FloatVectorOperations::findMaximum (trackPtrs[(size_t) t], n) > 1.0e-6f
+                || juce::FloatVectorOperations::findMinimum (trackPtrs[(size_t) t], n) < -1.0e-6f;
+    quietSamples = anySound ? 0 : quietSamples + n;
+    if (quietSamples > (juce::int64) (sampleRate.load (std::memory_order_relaxed) * 8.0))
+        bus.silence (mixBuf.getWritePointer (0), mixBuf.getWritePointer (1), n);
+    else
+        bus.process (trackPtrs.data(), sends, ml, mixBuf.getWritePointer (0), mixBuf.getWritePointer (1), n);
     {
         auto stemPeak = [n] (const float* a, const float* b)
         {

@@ -324,7 +324,8 @@ void DrumEngine::hatPedal (float closed, double onset, double) noexcept
 void DrumEngine::detectTriggers (int start, int n, double beat0, double beat1) noexcept
 {
     const float sr = (float) sampleRate.load (std::memory_order_relaxed);
-    const int scanSamples = juce::jmax (1, (int) (0.0015f * sr));       // the hit's peak: within 1.5 ms of its start
+    // a hit: its level now against its level this long ago (longer than any drum's attack takes to rise)
+    const int lookBack = juce::jlimit (1, 1023, (int) (0.004f * sr));
     auto onePole = [sr] (float hz) { return 1.0f - std::exp (-juce::MathConstants<float>::twoPi * hz / sr); };
     const float aLow = onePole (140.0f), aMidHp = onePole (120.0f), aMidLp = onePole (3500.0f), aHigh = onePole (4000.0f), aDc = onePole (30.0f);
 
@@ -346,6 +347,8 @@ void DrumEngine::detectTriggers (int start, int n, double beat0, double beat1) n
         const int holdSamples = (int) (retrig * sr);
         const float holdCoef = std::exp (-1.0f / (0.025f * sr));     // what came just before (its peaks, releasing over 25 ms)
         const int track = juce::jlimit (0, kTracks - 1, in.track.load (std::memory_order_relaxed));
+        // the hit's peak: a kick's (through LOW) comes later than a hat's
+        const int scanSamples = juce::jmax (1, (int) ((focus == TriggerInput::high ? 0.0015f : focus == TriggerInput::low ? 0.005f : 0.003f) * sr));
         float level = 0.0f;
 
         for (int s = 0; s < n; ++s)
@@ -366,8 +369,11 @@ void DrumEngine::detectTriggers (int start, int n, double beat0, double beat1) n
             level = juce::jmax (level, a);
             // a hit: over the threshold, and well over what was just before (so a drum's own ring,
             // or a hit ringing on, never sets it off; a new hit on top of the ring still does)
-            const bool onset = a > thr && a > 2.0f * d.decay;
+            const float earlier = d.before[(size_t) ((d.beforePos - lookBack + 1024) & 1023)];
+            const bool onset = a > thr && a > 2.0f * earlier;
             d.decay = juce::jmax (a, d.decay * holdCoef);
+            d.before[(size_t) d.beforePos] = d.decay;
+            d.beforePos = (d.beforePos + 1) & 1023;
 
             if (d.scanLeft >= 0)
             {

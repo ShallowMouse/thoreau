@@ -286,6 +286,10 @@ private:
         float hpZ = 0.0f, lpZ = 0.0f, lpZ2 = 0.0f;
         int holdoff = 0, scanLeft = -1, scanStart = 0;
         float scanPeak = 0.0f, decay = 0.0f;   // (decay: the peaks just before, held)
+        // what the level was a few ms ago: a hit rises over a millisecond or more, so it's the rise
+        // against the level before the attack that marks a hit (not one sample against the last)
+        std::array<float, 1024> before {};
+        int beforePos = 0;
         int pending = -1;     // a hit found at the end of the last chunk: plays at the start of this one
         float pendingVel = 0.0f;
     };

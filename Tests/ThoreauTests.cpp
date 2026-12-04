@@ -764,6 +764,74 @@ static void testFeelAndKits()
     }
 }
 
+/** Audio triggers on drums as they come off tape: hits that rise over a millisecond or two (not
+    in one sample), through each band, with the other drums bleeding in underneath. */
+static void testTriggerRealHits()
+{
+    std::printf ("[7b] audio triggers on real-shaped hits (gradual attack, bleed)\n");
+    struct Case { const char* name; int focus; float hz; float riseMs; float bodyMs; float noise; };
+    const Case cases[] = {
+        { "kick, LOW",    TriggerInput::low,  58.0f,  2.0f, 120.0f, 0.1f },
+        { "kick, FULL",   TriggerInput::full, 58.0f,  2.0f, 120.0f, 0.1f },
+        { "snare, MID",   TriggerInput::mid,  190.0f, 1.0f, 60.0f,  0.6f },
+        { "snare, FULL",  TriggerInput::full, 190.0f, 1.0f, 60.0f,  0.6f },
+        { "tom, MID",     TriggerInput::mid,  110.0f, 1.5f, 200.0f, 0.2f },
+        { "hat, HIGH",    TriggerInput::high, 0.0f,   0.5f, 25.0f,  1.0f },
+    };
+    for (auto& c : cases)
+    {
+        Project pr;
+        pr.setKit (defaultKit());
+        DrumEngine e (pr);
+        e.prepare (kSR, 256, 0);
+        e.kitChanged();
+        auto& trig = pr.triggers[0];
+        trig.on = true; trig.track = 0; trig.focus = c.focus; trig.threshDb = -24.0f; trig.rangeDb = 24.0f; trig.retrigMs = 40.0f;
+
+        const float amps[] = { 0.9f, 0.4f, 0.7f, 0.25f, 0.8f, 0.5f, 0.3f, 0.6f };    // all well over -24 dB in their band
+        const double gap = 0.3;
+        const int total = (int) (kSR * gap * 10);
+        std::vector<float> sig ((size_t) total, 0.0f);
+        juce::Random rnd (11);
+        for (auto& v : sig) v = 0.003f * (rnd.nextFloat() * 2.0f - 1.0f);     // bleed / hiss at about -50 dB
+        for (int k = 0; k < 8; ++k)
+        {
+            const int at = (int) (kSR * gap * (k + 1));
+            const int rise = juce::jmax (1, (int) (c.riseMs * 0.001 * kSR));
+            float lp = 0.0f;
+            for (int i = 0; i < (int) (kSR * 0.25); ++i)
+            {
+                const float env = (i < rise ? (float) i / (float) rise : 1.0f) * std::exp (-(float) i / (float) (kSR * c.bodyMs * 0.001));
+                const float tone = c.hz > 0 ? std::sin (juce::MathConstants<float>::twoPi * c.hz * (float) i / (float) kSR) : 0.0f;
+                const float n = rnd.nextFloat() * 2.0f - 1.0f;
+                lp += 0.3f * (n - lp);
+                const float noise = c.focus == TriggerInput::high ? n - lp : n;      // hats: the top
+                sig[(size_t) (at + i)] += amps[k] * env * ((1.0f - c.noise) * tone + c.noise * noise);
+            }
+        }
+        juce::AudioBuffer<float> in (kTriggerInputs, 256), out (2, 256);
+        std::vector<float> vels;
+        for (int b = 0; b * 256 < total; ++b)
+        {
+            in.clear();
+            for (int i = 0; i < 256 && b * 256 + i < total; ++i) in.setSample (0, i, sig[(size_t) (b * 256 + i)]);
+            e.process (in.getArrayOfReadPointers(), kTriggerInputs, out.getArrayOfWritePointers(), 2, 256);
+            if (const float v = e.popTriggerHit (0); v > 0.0f) vels.push_back (v);
+        }
+        const int found = (int) vels.size();
+        CHECK (found == 8, "%s: %d of 8 hits triggered", c.name, found);
+        // harder hits play louder (in the order they were hit)
+        int wrong = 0;
+        if (found == 8)
+            for (int a = 0; a < 8; ++a) for (int b = 0; b < 8; ++b)
+                if (amps[a] > amps[b] * 1.3f && vels[(size_t) a] <= vels[(size_t) b]) ++wrong;
+        CHECK (wrong == 0, "%s: velocities don't follow the hits", c.name);
+        std::printf ("    %-12s %d of 8, velocities", c.name, found);
+        for (float v : vels) std::printf (" %.2f", v);
+        std::printf ("\n");
+    }
+}
+
 int main()
 {
     // (FULLER_BENCH: time FULLER idling, a few seconds of blocks of 128)
@@ -849,6 +917,13 @@ int main()
         renderDemos (juce::File (demo));
         return 0;
     }
+    if (juce::SystemStats::getEnvironmentVariable ("THOREAU_ONLY_TRIGGERS", {}).isNotEmpty())
+    {
+        testTriggers();
+        testTriggerRealHits();
+        std::printf (failures == 0 ? "\nALL TESTS PASSED\n" : "\n%d FAILURE(S)\n", failures);
+        return failures == 0 ? 0 : 1;
+    }
     if (juce::SystemStats::getEnvironmentVariable ("THOREAU_ONLY_SYNC", {}).isNotEmpty())
     {
        #if THOREAU_HAVE_HAWTHORNE
@@ -864,6 +939,7 @@ int main()
     testKitRoomsAndBus();
     testHats();
     testTriggers();
+    testTriggerRealHits();
     testFeelAndKits();
    #if THOREAU_HAVE_HAWTHORNE
     testTapeSyncEndToEnd();

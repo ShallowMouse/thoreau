@@ -56,6 +56,17 @@ inline juce::String eraName (Era e)
 /** MELVILLE's blue (verdigris): every decade's colours are drawn from it. */
 inline juce::Colour melvilleBlue() { return juce::Colour (0xff5fa8a0); }
 
+/** A decade's colour drawn from MELVILLE's blue, turned to a part's colour instead: the same
+    lightness, the part's hue, and its strength of colour (cream stays a quiet warm grey, mustard
+    goes properly gold). MELVILLE's own blue leaves it as it was. */
+inline juce::Colour inHue (juce::Colour c, juce::Colour tint)
+{
+    const auto blue = melvilleBlue();
+    if (tint == blue) return c;
+    const float sat = juce::jlimit (0.0f, 1.0f, c.getSaturation() * juce::jlimit (0.2f, 1.6f, tint.getSaturation() / blue.getSaturation()));
+    return juce::Colour::fromHSV (tint.getHue(), sat, c.getBrightness(), c.getFloatAlpha());
+}
+
 /** A typeface every Windows has, with the one Linux has for it. */
 inline juce::Font eraTypeface (const char* windows, const char* linuxName, float size, int style)
 {
@@ -87,8 +98,9 @@ inline juce::Font eraNameFont (Era e, float size)
 }
 
 /** The panel behind a bar in a decade's dress (a header, or MELVILLE's own bar). */
-inline void drawEraPanel (juce::Graphics& g, juce::Rectangle<float> r, Era e)
+inline void drawEraPanel (juce::Graphics& g, juce::Rectangle<float> r, Era e, juce::Colour tint = melvilleBlue())
 {
+    auto T = [&] (juce::Colour c) { return inHue (c, tint); };
     const float x = r.getX(), top = r.getY(), bot = r.getBottom();
     auto grad = [&] (juce::Colour a, juce::Colour b) { g.setGradientFill (juce::ColourGradient (a, x, top, b, x, bot, false)); g.fillRect (r); };
     switch (e)
@@ -96,7 +108,7 @@ inline void drawEraPanel (juce::Graphics& g, juce::Rectangle<float> r, Era e)
         case Era::forties:
         {
             // Bakelite in MELVILLE's blue-green, polished
-            grad (juce::Colour (0xff1f3b37), juce::Colour (0xff0e1d1b));
+            grad (T (juce::Colour (0xff1f3b37)), T (juce::Colour (0xff0e1d1b)));
             g.setColour (juce::Colours::white.withAlpha (0.07f));
             g.fillRect (r.withHeight (r.getHeight() * 0.35f));
             break;
@@ -104,7 +116,7 @@ inline void drawEraPanel (juce::Graphics& g, juce::Rectangle<float> r, Era e)
         case Era::fifties:
         {
             // hammertone enamel in MELVILLE's blue-grey
-            grad (juce::Colour (0xff40544f), juce::Colour (0xff293834));
+            grad (T (juce::Colour (0xff40544f)), T (juce::Colour (0xff293834)));
             juce::Random rnd (1953);
             for (int i = 0; i < (int) (r.getWidth() * r.getHeight() / 90.0f); ++i)
             {
@@ -117,7 +129,7 @@ inline void drawEraPanel (juce::Graphics& g, juce::Rectangle<float> r, Era e)
         case Era::sixties:
         {
             // dark brushed aluminium, anodised a little blue-green
-            grad (juce::Colour (0xff485354), juce::Colour (0xff30393a));
+            grad (T (juce::Colour (0xff485354)), T (juce::Colour (0xff30393a)));
             juce::Random rnd (1966);
             for (float y = top; y < bot; y += 1.0f)
             {
@@ -129,7 +141,7 @@ inline void drawEraPanel (juce::Graphics& g, juce::Rectangle<float> r, Era e)
         case Era::seventies:
         {
             // black anodised (a shade of the blue in it), walnut at the ends
-            grad (juce::Colour (0xff182120), juce::Colour (0xff0b100f));
+            grad (T (juce::Colour (0xff182120)), T (juce::Colour (0xff0b100f)));
             for (auto end : { r.withWidth (10.0f), r.withLeft (r.getRight() - 10.0f) })
             {
                 g.setGradientFill (juce::ColourGradient (juce::Colour (0xff6a4024), end.getX(), 0.0f, juce::Colour (0xff3b2213), end.getRight(), 0.0f, false));
@@ -140,9 +152,9 @@ inline void drawEraPanel (juce::Graphics& g, juce::Rectangle<float> r, Era e)
         case Era::eighties:
         {
             // charcoal, with a band of four of MELVILLE's blues along the foot
-            grad (juce::Colour (0xff2a2f2f), juce::Colour (0xff1c2121));
+            grad (T (juce::Colour (0xff2a2f2f)), T (juce::Colour (0xff1c2121)));
             const float w = r.getWidth() / 4.0f;
-            const auto b = melvilleBlue();
+            const auto b = T (melvilleBlue());
             const juce::Colour band[] = { b.darker (0.7f), b.darker (0.3f), b, b.brighter (0.55f) };
             for (int i = 0; i < 4; ++i) { g.setColour (band[i]); g.fillRect (juce::Rectangle<float> (x + w * (float) i, bot - 6.0f, w, 3.0f)); }
             break;
@@ -150,7 +162,7 @@ inline void drawEraPanel (juce::Graphics& g, juce::Rectangle<float> r, Era e)
         case Era::nineties:
         {
             // a 1U rack unit in MELVILLE's blue-grey, with the ears' slots
-            grad (juce::Colour (0xff2a3a3b), juce::Colour (0xff182424));
+            grad (T (juce::Colour (0xff2a3a3b)), T (juce::Colour (0xff182424)));
             g.setColour (juce::Colours::white.withAlpha (0.08f));
             g.drawHorizontalLine ((int) top + 1, x, r.getRight());
             for (auto cx : { x + 10.0f, r.getRight() - 10.0f })
@@ -163,19 +175,19 @@ inline void drawEraPanel (juce::Graphics& g, juce::Rectangle<float> r, Era e)
         case Era::noughties:
         {
             // dark blue-green glass with a gloss across the top half
-            grad (juce::Colour (0xff254042), juce::Colour (0xff0c1617));
+            grad (T (juce::Colour (0xff254042)), T (juce::Colour (0xff0c1617)));
             g.setGradientFill (juce::ColourGradient (juce::Colours::white.withAlpha (0.16f), x, top, juce::Colours::white.withAlpha (0.03f), x, r.getCentreY(), false));
             g.fillRect (r.withHeight (r.getHeight() * 0.48f));
             break;
         }
         case Era::tens:
-            g.setColour (juce::Colour (0xff1b2525));      // flat
+            g.setColour (T (juce::Colour (0xff1b2525)));      // flat
             g.fillRect (r);
             break;
         case Era::today:
-            g.setColour (juce::Colour (0xff141b1b));
+            g.setColour (T (juce::Colour (0xff141b1b)));
             g.fillRect (r);
-            g.setColour (melvilleBlue().withAlpha (0.12f));
+            g.setColour (T (melvilleBlue()).withAlpha (0.12f));
             g.drawHorizontalLine ((int) top, x, r.getRight());
             break;
     }
@@ -185,11 +197,11 @@ inline void drawEraPanel (juce::Graphics& g, juce::Rectangle<float> r, Era e)
 inline void drawBar (juce::Graphics& g, juce::Rectangle<int> bar, juce::Colour partColour)
 {
     const auto e = era();
-    drawEraPanel (g, bar.toFloat(), e);
+    drawEraPanel (g, bar.toFloat(), e, partColour);
     switch (e)
     {
-        case Era::forties:      // a line of MELVILLE's blue over the part's
-            g.setColour (melvilleBlue());
+        case Era::forties:      // a line of the part's colour, lighter, over the part's
+            g.setColour (inHue (melvilleBlue(), partColour));
             g.fillRect (bar.withHeight (1).withY (bar.getBottom() - 4));
             break;
         case Era::fifties:      // chrome
@@ -388,8 +400,8 @@ inline juce::Rectangle<float> drawKey (juce::Graphics& g, juce::Rectangle<float>
         case Era::seventies:    // black, the cap lit in its colour when it's on
             g.setColour (juce::Colour (0xff050505));
             g.fillRoundedRectangle (r, 3.0f);
-            gradFill (juce::Colour (0xff1f2726), 2.0f);
-            g.setColour (on ? partColour : melvilleBlue().withMultipliedBrightness (0.35f));
+            gradFill (inHue (juce::Colour (0xff1f2726), partColour), 2.0f);
+            g.setColour (on ? partColour : inHue (melvilleBlue(), partColour).withMultipliedBrightness (0.35f));
             g.fillRect (cap.removeFromBottom (4.0f).reduced (4.0f, 0.5f));
             if (on)
             {
@@ -409,8 +421,8 @@ inline juce::Rectangle<float> drawKey (juce::Graphics& g, juce::Rectangle<float>
         case Era::nineties:     // soft rubber, with an LED over it
             g.setColour (juce::Colour (0xff0e0f14));
             g.fillRoundedRectangle (r, 7.0f);
-            gradFill (juce::Colour (0xff344849), 6.0f, 0.06f, 0.2f);
-            g.setColour (on ? melvilleBlue().brighter (0.6f) : melvilleBlue().withMultipliedBrightness (0.3f));
+            gradFill (inHue (juce::Colour (0xff344849), partColour), 6.0f, 0.06f, 0.2f);
+            g.setColour (on ? inHue (melvilleBlue(), partColour).brighter (0.6f) : inHue (melvilleBlue(), partColour).withMultipliedBrightness (0.3f));
             g.fillEllipse (juce::Rectangle<float> (4.0f, 4.0f).withCentre ({ cap.getRight() - 6.0f, cap.getY() + 6.0f }));
             return cap;
         case Era::noughties:    // a glossy pill
@@ -418,17 +430,17 @@ inline juce::Rectangle<float> drawKey (juce::Graphics& g, juce::Rectangle<float>
             const float rad = cap.getHeight() * 0.5f;
             g.setColour (juce::Colours::black.withAlpha (0.7f));
             g.fillRoundedRectangle (r, rad + 1.0f);
-            gradFill (on ? partColour.withMultipliedBrightness (0.75f) : juce::Colour (0xff35494b), rad, 0.15f, 0.35f);
+            gradFill (on ? partColour.withMultipliedBrightness (0.75f) : inHue (juce::Colour (0xff35494b), partColour), rad, 0.15f, 0.35f);
             g.setGradientFill (juce::ColourGradient (juce::Colours::white.withAlpha (0.38f), 0.0f, cap.getY(), juce::Colours::white.withAlpha (0.05f), 0.0f, cap.getCentreY(), false));
             g.fillRoundedRectangle (cap.withHeight (cap.getHeight() * 0.5f).reduced (2.0f, 1.0f), rad * 0.8f);
             return cap;
         }
         case Era::tens:         // flat
-            g.setColour (on ? partColour : over ? juce::Colour (0xff2e3c3b) : juce::Colour (0xff253231));
+            g.setColour (on ? partColour : over ? inHue (juce::Colour (0xff2e3c3b), partColour) : inHue (juce::Colour (0xff253231), partColour));
             g.fillRect (cap);
             return cap;
         case Era::today:        // a soft rounded key
-            g.setColour (on ? partColour.withAlpha (0.28f) : melvilleBlue().withAlpha (over ? 0.16f : 0.08f));
+            g.setColour (on ? partColour.withAlpha (0.28f) : inHue (melvilleBlue(), partColour).withAlpha (over ? 0.16f : 0.08f));
             g.fillRoundedRectangle (cap, 8.0f);
             if (on) { g.setColour (partColour.withAlpha (0.7f)); g.drawRoundedRectangle (cap, 8.0f, 1.0f); }
             return cap;
@@ -513,7 +525,7 @@ inline void drawWordmark (juce::Graphics& g, juce::Rectangle<int> area, const ju
 {
     auto a = area.withSizeKeepingCentre (area.getWidth(), 42);
     nameFont = eraNameFont (era(), nameFont.getHeight());    // (the decade's lettering)
-    g.setColour (partColour);
+    g.setColour (partColour.withBrightness (juce::jmax (partColour.getBrightness(), 0.88f)));   // (readable on its own colour)
     g.setFont (nameFont);
     g.drawFittedText (name, a.removeFromTop (28), juce::Justification::bottomLeft, 1, 0.75f);
     g.setColour (dimColour());

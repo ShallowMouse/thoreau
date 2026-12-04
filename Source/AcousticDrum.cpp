@@ -4,7 +4,12 @@ namespace thoreau
 {
     // a cymbal's wash against its ringing partials, and how its partials tilt toward the top (tuned so a
     // crash's energy sits at 3-12 kHz, broad and noisy, its lows well down - as a real one measures)
-    static constexpr float kCrashWash = 3.0f, kRideWash = 3.0f, kTilt = -0.7f;
+    static constexpr float kCrashWash = 4.0f, kRideWash = 6.0f, kTilt = -0.7f;
+    // a cymbal's partials (only ~100 here; a real one has thousands) ring as a chord if they're left to:
+    // the lows are kept down and short, every partial dies a few times sooner than it would, and a broad
+    // noise wash (high, mid and a lower body) carries the long tail - heard as a cymbal, not a gong
+    static constexpr float kLowHz = 2000.0f, kLowGain = 0.25f, kLowShort = 3.0f, kRoughAll = 0.6f;
+    static constexpr float kWashLen = 1.1f, kModeShort = 5.0f, kBodyWash = 0.5f;
 
 
 namespace
@@ -129,6 +134,26 @@ void AcousticDrum::setupMetal (float fLow, float fHigh, int count, float slope, 
     }
 }
 
+void AcousticDrum::tameLows (float belowHz, float gain, float shorter) noexcept
+{
+    for (int i = 0; i < numModes; ++i)
+    {
+        const double hz = w0[i] * sr / twoPi;
+        if (hz >= belowHz) continue;
+        // (the lower, the more: a smooth handover at belowHz)
+        const double u = juce::jlimit (0.0, 1.0, std::log (belowHz / hz) / std::log (4.0));
+        const double k = 1.0 + (shorter - 1.0) * u;
+        const double r = std::pow ((double) r0[i], k);
+        r0[i] = (float) r;
+        pr[i] = (float) (r * std::cos ((double) w0[i]));
+        pi[i] = (float) (r * std::sin ((double) w0[i]));
+        const float g = (float) (1.0 + (gain - 1.0) * u);
+        bA[i] *= g;
+        bB[i] *= g;
+        bC[i] *= g;
+    }
+}
+
 void AcousticDrum::addPulse (double at, double widthSeconds, float a, float b, float c) noexcept
 {
     if (numPulses >= (int) pulses.size()) return;
@@ -185,6 +210,7 @@ void AcousticDrum::start (const DrumModel& m, const VoiceParams& p, float veloci
     trash = 0.0f;
     rough = roughLp1 = roughLp2 = 0.0f;
     roughLow = false;
+    roughAll = roughB1 = roughB2 = 0.0f;
     hat = false;
     hatFast = hatSlow = hatSz = 0.0f;
     wobbleDepth = 0.0f;
@@ -374,6 +400,10 @@ void AcousticDrum::start (const DrumModel& m, const VoiceParams& p, float veloci
             filters[fWires].bandpass (sr, (sp ? 3600.0 : 2900.0) * (0.85 + 0.3 * bright), 0.6); filterGain[fWires] = 1.0f;
             filters[fBody].bandpass (sr, 3000.0, 0.6); filterGain[fBody] = 1.5f;
             if (m.kind == Kind::china) trash = extra;
+            tameLows (kLowHz, kLowGain, kLowShort);
+            tameLows (30000.0f, 1.0f, kModeShort);     // (all of them: the partials make the hit; the wash, the tail)
+            roughAll = kRoughAll;
+            filters[fClap].bandpass (sr, 1500.0 * (0.85 + 0.3 * bright), 0.55); filterGain[fClap] = 1.0f;
             outGain = sp ? 0.16f : 0.13f;
             break;
         }
@@ -383,6 +413,9 @@ void AcousticDrum::start (const DrumModel& m, const VoiceParams& p, float veloci
             const float s = pitch / 100.0f;
             setupMetal (300.0f * s, 14000.0f, 150, kTilt + 0.15f + (1.0f - bright) * 0.4f, ring, 0.3f, 3200.0f, m.seed);
             rough = 0.7f;
+            tameLows (kLowHz * 0.8f, juce::jmin (1.0f, kLowGain * 1.6f), juce::jmax (1.0f, kLowShort * 0.6f));
+            tameLows (30000.0f, 1.0f, kModeShort * 0.5f);     // (the ping stays, the chord under it goes)
+            roughAll = kRoughAll * 0.7f;
             swellFloor = 0.55f;
             swellCoef = (float) (1.0 - std::exp (-1.0 / (0.15 * sr)));
             filters[fTick].bandpass (sr, 4200.0 + 2000.0 * bright, 1.8); filterGain[fTick] = 3.0f;   // the ping
@@ -500,11 +533,11 @@ void AcousticDrum::start (const DrumModel& m, const VoiceParams& p, float veloci
             case Kind::hatClosed:  trimDb = -2.0f;   break;
             case Kind::hatOpen:    trimDb = -6.0f;  break;
             case Kind::hatPedal:   trimDb = -3.0f;   break;
-            case Kind::crash:      trimDb = -25.0f; break;
-            case Kind::splash:     trimDb = -25.0f; break;
-            case Kind::ride:       trimDb = -25.5f; break;
+            case Kind::crash:      trimDb = -16.0f; break;
+            case Kind::splash:     trimDb = -16.0f; break;
+            case Kind::ride:       trimDb = -21.0f; break;
             case Kind::rideBell:   trimDb = -10.0f;  break;
-            case Kind::china:      trimDb = -21.5f;  break;
+            case Kind::china:      trimDb = -12.5f;  break;
             case Kind::gong:       trimDb = 0.0f;   break;
             case Kind::tambourine: trimDb = -16.0f; break;
             case Kind::claps:      trimDb = -5.0f;  break;
@@ -673,10 +706,11 @@ void AcousticDrum::excite (float velocity, double onset, uint32_t seed) noexcept
             // the stick's contact sets the low modes going; the high ones get their energy almost at once
             // (passed up from the low ones as the plate flexes) - so they aren't filtered by the contact time
             addPulse (at, (0.00028 - 0.00016 * hard) * wmul, amp, 0.0f);
-            addPulse (at, 0.00007, 0.0f, amp * 0.7f);
+            addPulse (at, 0.00007, 0.0f, amp * 0.35f);
             addBurst (at, amp * 0.25f, 0.0015, 0.0, fTick);
-            addBurst (at, amp * kCrashWash * (0.8f + 0.4f * bright + 0.5f * trash), ring * 0.3, 0.018, fSizzle);
-            addBurst (at, amp * kCrashWash * 0.45f, ring * 0.22, 0.010, fWires);
+            addBurst (at, amp * kCrashWash * (0.8f + 0.4f * bright + 0.5f * trash), ring * 0.3 * kWashLen, 0.018, fSizzle);
+            addBurst (at, amp * kCrashWash * 0.45f, ring * 0.22 * kWashLen, 0.010, fWires);
+            addBurst (at, amp * kCrashWash * kBodyWash, ring * 0.16 * kWashLen, 0.008, fClap);   // (the wash's lower body)
             if (trash > 0.0f) addBurst (at, amp * trash * 0.8f, ring * 0.12, 0.002, fBody);
             break;
 
@@ -684,7 +718,7 @@ void AcousticDrum::excite (float velocity, double onset, uint32_t seed) noexcept
             addPulse (at, (0.0002 - 0.0001 * hard) * wmul, amp, 0.0f);
             addPulse (at, 0.00007, 0.0f, amp * 0.7f);
             addBurst (at, amp * (0.3f + 0.4f * hard), 0.007, 0.0, fTick);
-            addBurst (at, amp * kRideWash * (0.7f + 0.5f * extra), ring * (0.11 + 0.08 * extra), 0.006, fSizzle);   // extra: rivets
+            addBurst (at, amp * kRideWash * (0.7f + 0.5f * extra), ring * (0.13 + 0.08 * extra), 0.006, fSizzle);   // extra: rivets
             addBurst (at, amp * kRideWash * 0.35f, ring * 0.12, 0.004, fWires);
             break;
 
@@ -784,6 +818,10 @@ bool AcousticDrum::render (float* out, int n) noexcept
 
 void AcousticDrum::renderChunk (float* out, int n) noexcept
 {
+    // partials that have died away are zeroed (left alone they decay into denormal numbers, which are
+    // very slow to compute with - and a cymbal's wash keeps the voice going long after them)
+    for (int i = 0; i < numModes; ++i)
+        if (std::abs (re[i]) + std::abs (im[i]) < 1.0e-12f) re[i] = im[i] = 0.0f;
     const int nLow = numModes - numHigh;
     float chunkPeak = 0.0f;
 
@@ -852,6 +890,12 @@ void AcousticDrum::renderChunk (float* out, int n) noexcept
             roughLp2 += (roughLp1 - roughLp2) * roughCoef;
             const float w = 1.0f + rough * 10.0f * roughLp2;      // roughLp2 is ~0.1 rms: level unchanged on average
             if (roughLow) yl *= w; else yh *= w;
+            if (roughAll > 0.0f)
+            {
+                roughB1 += (noise() - roughB1) * roughCoef;
+                roughB2 += (roughB1 - roughB2) * roughCoef;
+                yl *= 1.0f + roughAll * 10.0f * roughB2;
+            }
         }
         float y = yl + swell * yh;
 

@@ -72,6 +72,9 @@ private:
     void setupMembrane (float f0, float ring, float damp, float bright, float radiusA, float radiusB, int count, float stretch);
     void addMode (double hz, double t60, float bA, float bB, bool high = false) noexcept;
     void setupMetal (float fLow, float fHigh, int count, float slope, float ring1k, float decayExp, float swellHz, uint32_t layoutSeed);
+    /** A cymbal's low partials, below `belowHz`: quieter by `gain` and dying `shorter` times sooner (they're
+        what makes a modelled cymbal sound like a gong). */
+    void tameLows (float belowHz, float gain, float shorter) noexcept;
     void addPulse (double at, double widthSeconds, float a, float b, float c = 0.0f) noexcept;
     /** This hit lands at radius r (fraction), angle theta (relative to the mic): stream C's weights. */
     void placeHit (float r, float theta) noexcept;
@@ -122,6 +125,7 @@ private:
     // (a real cymbal has thousands of modes; this makes ~100 sound like a wash, not a chord)
     float rough = 0, roughLp1 = 0, roughLp2 = 0, roughCoef = 0;
     bool roughLow = false;          // apply to the main group rather than the wash group
+    float roughAll = 0, roughB1 = 0, roughB2 = 0;   // cymbals: the low partials smeared too (their own wobble)
 
     // hi-hats: two plates clamped together sound like a bright band of noise (coloured by a few
     // broad resonances that make each pair of hats its own), not a ringing chord

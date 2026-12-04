@@ -721,6 +721,38 @@ namespace
             all.push_back (k);
         }
 
+        //----------------------------------------------------------------------
+        // Topper Headon, London Calling, Wessex 1979 (Mix, Classic Tracks; Mixdown's gear rundown): his
+        // silver mirror-finish Pearl kit, Zildjian cymbals with 15-inch hi-hats. Bill Price's mics: a D-12
+        // inside the kick and a U47 just outside, SM57 and KM86 on the snare, 421s on the toms, KM84s on the
+        // hats, 451s on the cymbals, and the big, quite dead room on U87s up high and 4038s behind the kit,
+        // printed open and again through snare-keyed Kepex gates. A tight, fast, clean player: a crisp,
+        // medium-tuned snare, toms that ring a little, the room doing the rest. Tuning estimated.
+        {
+            auto k = kit ("TOPPER '79",
+                          "Topper Headon on London Calling: a silver Pearl kit and Zildjians with 15-inch hats at Wessex - "
+                          "crisp snare, toms that ring a little, a big, quite dead room on U87s and ribbons.",
+                          1.0f,
+                          { slot ("KICK", model (Kind::kick, 52, 0.4f, 0.45f, 0.55f, 0.55f, 0.5f), 0, 36),
+                            slot ("SNARE", model (Kind::snare, 215, 0.3f, 0.6f, 0.65f, 0.45f, 0.62f), -1, 38),
+                            rimshot (218, 0.32f, 0.62f),
+                            xstick (220),
+                            closedHat (0.1f, 0.6f, 15, -10), openHat (1.2f, 0.6f, 15, -12),   // 15-inch Zildjians: small and quick
+                            tom ("FLOOR TOM", 78, 1.0f, 0.45f, 0.5f, 0.45f, 0.6f, -2, 41),
+                            tom ("TOM 2", 110, 0.85f, 0.47f, 0.5f, 0.45f, 0.6f, -2, 45),
+                            tom ("TOM 1", 140, 0.75f, 0.5f, 0.5f, 0.45f, 0.6f, -2, 48),
+                            crash (2.8f, 0.6f, 24, -9), ride (4.2f, 0.55f, 34, -10),
+                            tambourine (0.6f, -10) });
+            k.reverb = room (1.45f, 1.3f, 0.65f, 13.0f, 0.45f, 160.0f);
+            k.compressor = compressor (10, 150, 4);
+            k.bus = bus (1.0f, 0.5f, 30.0f, 17000.0f, 2.0f);
+            knobs (k, 0.0f, -7.0f, -9.0f, 0.4f, 0.3f);
+            k.groove = groove (134.0, 50.0f,
+                Rows { "x.....x.x.....x.", "....x.......x...", _, _, "o.o.o.o.o.o.o.o.", _, _, _, _, _, _, _ },
+                Rows { "x.....x.x.......", "....x.......x.x.", _, _, "o.o.o.o.........", _, "..............oo", "............oo..", "..........oo....", _, _, _ });
+            all.push_back (k);
+        }
+
         return all;
     }
 }

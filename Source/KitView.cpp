@@ -27,6 +27,9 @@ namespace
             { juce::Colour (0xff2a2b2d), juce::Colour (0xff5d6066), juce::Colour (0xff9a9da2) },   // grey
             { juce::Colour (0xff1c1c1e), juce::Colour (0xff4a4c52), juce::Colour (0xff8e9094) },   // charcoal
         };
+        // Topper Headon's silver mirror-finish Pearl
+        if (k.name == "TOPPER '79")
+            return { juce::Colour (0xff8e9296), juce::Colour (0xffeef1f3), juce::Colour (0xffd8dadc) };
         const auto h = (juce::uint32) k.name.hashCode();
         return k.acoustic ? acoustic[h % 6] : machine[h % 2];
     }

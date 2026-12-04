@@ -2,6 +2,10 @@
 
 namespace thoreau
 {
+    // a cymbal's wash against its ringing partials, and how its partials tilt toward the top (tuned so a
+    // crash's energy sits at 3-12 kHz, broad and noisy, its lows well down - as a real one measures)
+    static constexpr float kCrashWash = 3.0f, kRideWash = 3.0f, kTilt = -0.7f;
+
 
 namespace
 {
@@ -358,13 +362,16 @@ void AcousticDrum::start (const DrumModel& m, const VoiceParams& p, float veloci
         {
             const float s = pitch / 100.0f;
             const bool sp = m.kind == Kind::splash;
-            setupMetal ((sp ? 420.0f : 220.0f) * s, 16000.0f, sp ? 110 : 160, -0.35f + (1.0f - bright) * 0.45f, ring,
+            setupMetal ((sp ? 420.0f : 220.0f) * s, 16000.0f, sp ? 110 : 160, kTilt + (1.0f - bright) * 0.4f, ring,
                         0.35f, 2600.0f, m.seed);
             rough = 0.75f;
             swellFloor = sp ? 0.45f : 0.3f;
             swellCoef = (float) (1.0 - std::exp (-1.0 / ((sp ? 0.025 : 0.06) * sr)));
             filters[fTick].bandpass (sr, 6000.0, 0.9); filterGain[fTick] = 2.0f;
-            filters[fSizzle].highpass (sr, 4200.0, 0.7); filterGain[fSizzle] = 1.0f;
+            // the wash: a real cymbal has thousands of modes crowded together above a few kHz - it's heard as
+            // a broad, noisy shimmer (most of a crash's energy is 3-12 kHz), blooming just after the hit
+            filters[fSizzle].bandpass (sr, (sp ? 7500.0 : 6200.0) * (0.85 + 0.3 * bright), 0.45); filterGain[fSizzle] = 1.0f;
+            filters[fWires].bandpass (sr, (sp ? 3600.0 : 2900.0) * (0.85 + 0.3 * bright), 0.6); filterGain[fWires] = 1.0f;
             filters[fBody].bandpass (sr, 3000.0, 0.6); filterGain[fBody] = 1.5f;
             if (m.kind == Kind::china) trash = extra;
             outGain = sp ? 0.16f : 0.13f;
@@ -374,12 +381,14 @@ void AcousticDrum::start (const DrumModel& m, const VoiceParams& p, float veloci
         case Kind::ride:
         {
             const float s = pitch / 100.0f;
-            setupMetal (300.0f * s, 14000.0f, 150, -0.1f + (1.0f - bright) * 0.4f, ring, 0.3f, 3200.0f, m.seed);
+            setupMetal (300.0f * s, 14000.0f, 150, kTilt + 0.15f + (1.0f - bright) * 0.4f, ring, 0.3f, 3200.0f, m.seed);
             rough = 0.7f;
             swellFloor = 0.55f;
             swellCoef = (float) (1.0 - std::exp (-1.0 / (0.15 * sr)));
             filters[fTick].bandpass (sr, 4200.0 + 2000.0 * bright, 1.8); filterGain[fTick] = 3.0f;   // the ping
-            filters[fSizzle].highpass (sr, 5000.0, 0.7); filterGain[fSizzle] = 0.8f;
+            // the ride's wash: quieter than a crash's, under the ping, but a cymbal's broad shimmer all the same
+            filters[fSizzle].bandpass (sr, 6500.0 + 1500.0 * bright, 0.5); filterGain[fSizzle] = 1.0f;
+            filters[fWires].bandpass (sr, 3200.0, 0.7); filterGain[fWires] = 1.0f;
             outGain = 0.16f;
             break;
         }
@@ -491,11 +500,11 @@ void AcousticDrum::start (const DrumModel& m, const VoiceParams& p, float veloci
             case Kind::hatClosed:  trimDb = -2.0f;   break;
             case Kind::hatOpen:    trimDb = -6.0f;  break;
             case Kind::hatPedal:   trimDb = -3.0f;   break;
-            case Kind::crash:      trimDb = -17.0f; break;
-            case Kind::splash:     trimDb = -17.0f; break;
-            case Kind::ride:       trimDb = -18.5f; break;
+            case Kind::crash:      trimDb = -25.0f; break;
+            case Kind::splash:     trimDb = -25.0f; break;
+            case Kind::ride:       trimDb = -25.5f; break;
             case Kind::rideBell:   trimDb = -10.0f;  break;
-            case Kind::china:      trimDb = -13.5f;  break;
+            case Kind::china:      trimDb = -21.5f;  break;
             case Kind::gong:       trimDb = 0.0f;   break;
             case Kind::tambourine: trimDb = -16.0f; break;
             case Kind::claps:      trimDb = -5.0f;  break;
@@ -661,16 +670,22 @@ void AcousticDrum::excite (float velocity, double onset, uint32_t seed) noexcept
         case Kind::crash:
         case Kind::splash:
         case Kind::china:
-            addPulse (at, (0.00028 - 0.00016 * hard) * wmul, amp, amp);
+            // the stick's contact sets the low modes going; the high ones get their energy almost at once
+            // (passed up from the low ones as the plate flexes) - so they aren't filtered by the contact time
+            addPulse (at, (0.00028 - 0.00016 * hard) * wmul, amp, 0.0f);
+            addPulse (at, 0.00007, 0.0f, amp * 0.7f);
             addBurst (at, amp * 0.25f, 0.0015, 0.0, fTick);
-            addBurst (at, amp * (0.35f + 0.35f * bright + 0.5f * trash), ring * 0.25, 0.004, fSizzle);
+            addBurst (at, amp * kCrashWash * (0.8f + 0.4f * bright + 0.5f * trash), ring * 0.3, 0.018, fSizzle);
+            addBurst (at, amp * kCrashWash * 0.45f, ring * 0.22, 0.010, fWires);
             if (trash > 0.0f) addBurst (at, amp * trash * 0.8f, ring * 0.12, 0.002, fBody);
             break;
 
         case Kind::ride:
-            addPulse (at, (0.0002 - 0.0001 * hard) * wmul, amp, amp);
+            addPulse (at, (0.0002 - 0.0001 * hard) * wmul, amp, 0.0f);
+            addPulse (at, 0.00007, 0.0f, amp * 0.7f);
             addBurst (at, amp * (0.3f + 0.4f * hard), 0.007, 0.0, fTick);
-            addBurst (at, amp * (0.25f + 0.3f * extra), ring * (0.12 + 0.1 * extra), 0.003, fSizzle);   // extra: rivets
+            addBurst (at, amp * kRideWash * (0.7f + 0.5f * extra), ring * (0.11 + 0.08 * extra), 0.006, fSizzle);   // extra: rivets
+            addBurst (at, amp * kRideWash * 0.35f, ring * 0.12, 0.004, fWires);
             break;
 
         case Kind::rideBell:

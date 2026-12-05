@@ -95,9 +95,19 @@ void AcousticDrum::setupMembrane (float f0, float t60, float dmp, float brt, flo
         const double wa = std::abs (besselJ (mm.m, mm.j * radiusA)) * radiate * tilt;
         const double wb = std::abs (besselJ (mm.m, mm.j * radiusB)) * radiate * tilt;
         const double t = t60 * std::pow (ratio, -(0.5 + dmp * 1.8));
+        const int idx = numModes;
         addMode (f, t, (float) wa, (float) wb);
+        if (numModes > idx)
+        {
+            headM[idx] = (uint8_t) mm.m;
+            headJ[idx] = (float) mm.j;
+            headW[idx] = (float) (radiate * tilt);
+            numHead = numModes;
+        }
     }
     numGlide = numModes;
+    hitCentre = radiusA;
+    hitSpread = juce::jmax (0.05f, (radiusB - radiusA) * 0.45f);
 }
 
 void AcousticDrum::setupMetal (float fLow, float fHigh, int count, float slope, float ring1k, float decayExp, float swellHz, uint32_t layoutSeed)
@@ -115,10 +125,30 @@ void AcousticDrum::setupMetal (float fLow, float fHigh, int count, float slope, 
     }
 }
 
-void AcousticDrum::addPulse (double at, double widthSeconds, float a, float b) noexcept
+void AcousticDrum::addPulse (double at, double widthSeconds, float a, float b, float c) noexcept
 {
     if (numPulses >= (int) pulses.size()) return;
-    pulses[(size_t) numPulses++] = { at, juce::jmax (2.0, widthSeconds * sr), a, b };
+    pulses[(size_t) numPulses++] = { at, juce::jmax (2.0, widthSeconds * sr), a, b, c };
+}
+
+void AcousticDrum::placeHit (float r, float theta) noexcept
+{
+    // Struck at (r, theta): each mode is excited by its shape there, J_m(j r) cos(m theta), and
+    // radiates (and reaches the mic) by its own weight. Off-centre hits bring out the m > 0 modes
+    // (rounder, more overtones); every hit in a slightly different spot sounds slightly different.
+    r = juce::jlimit (0.0f, 0.92f, r);
+    double eA = 0.0, eC = 0.0;
+    for (int i = 0; i < numHead; ++i)
+    {
+        const double v = besselJ (headM[i], headJ[i] * r) * std::cos (headM[i] * theta) * headW[i];
+        bC[i] = (float) v;
+        eA += (double) bA[i] * bA[i];
+        eC += v * v;
+    }
+    // the same energy as a hit in the usual spot (the hit's strength is the velocity's job)
+    const float g = eC > 1.0e-12 ? (float) std::sqrt (eA / eC) : 0.0f;
+    for (int i = 0; i < numHead; ++i) bC[i] *= g;
+    for (int i = numHead; i < numModes; ++i) bC[i] = bA[i];      // (shell etc.: as usual)
 }
 
 void AcousticDrum::addBurst (double at, float amp, double decaySeconds, double attackSeconds, int filter) noexcept
@@ -177,6 +207,7 @@ void AcousticDrum::start (const DrumModel& m, const VoiceParams& p, float veloci
 
     float lpHz = 20000.0f;
     outGain = 1.0f;
+    numHead = 0;
 
     switch (m.kind)
     {
@@ -485,6 +516,7 @@ void AcousticDrum::start (const DrumModel& m, const VoiceParams& p, float veloci
         lpHz = juce::jmin (lpHz, 0.45f * m.machine);      // (recorded band-limited for its rate)
     }
 
+    lpHzBase = lpHz;
     lpCoef = (float) (1.0 - std::exp (-twoPi * lpHz / sr));
     hpCoef = (float) (1.0 - std::exp (-twoPi * 25.0 / sr));
     swell = swellFloor;
@@ -510,6 +542,28 @@ void AcousticDrum::start (const DrumModel& m, const VoiceParams& p, float veloci
 }
 
 //==============================================================================
+void AcousticDrum::prime (const DrumModel& m, const VoiceParams& p) noexcept
+{
+    start (m, p, 0.05f, 0.0, 1u);
+    numPulses = numBursts = 0;                  // set up, not hit
+    for (int i = 0; i < numModes; ++i) re[i] = im[i] = 0.0f;
+    glide = 0.0f;
+    hatFast = hatSlow = hatSz = 0.0f;
+}
+
+void AcousticDrum::sympathy (float level, double onset) noexcept
+{
+    if (model.kind == Kind::analog || model.machine > 0.0f || level <= 0.0f) return;
+    active = true;
+    quietChunks = 0;
+    const double at = now + juce::jmax (0.0, onset);
+    lastHit = juce::jmax (lastHit, at);
+    // the air pushes the head gently (a wide, soft pulse): it hums a little, and its wires answer
+    addPulse (at, 0.006, level * 0.18f, 0.0f, 0.0f);
+    if (wireLevel > 0.0f)
+        addBurst (at + 0.0008 * sr, level * 0.5f, 0.05 + 0.06 * ring, 0.003, fWires);
+}
+
 void AcousticDrum::excite (float velocity, double onset, uint32_t seed) noexcept
 {
     if (model.kind == Kind::analog) return;
@@ -524,15 +578,33 @@ void AcousticDrum::excite (float velocity, double onset, uint32_t seed) noexcept
     Rng H (seed);
     const double at = now + juce::jmax (0.0, onset);
     const float vel = juce::jlimit (0.05f, 1.0f, velocity);
-    const float amp = std::pow (vel, 1.4f) * H.jitter (0.06f);
-    const float wmul = (1.0f + 1.1f * (1.0f - vel)) * H.jitter (0.1f);
+    const bool sampled = model.machine > 0.0f;          // a drum machine's sample: the same every hit
+    const float amp = std::pow (vel, 1.4f) * (sampled ? 1.0f : H.jitter (0.09f));
+    const float wmul = (1.0f + 1.1f * (1.0f - vel)) * (sampled ? 1.0f : H.jitter (0.18f));
+
+    // a harder hit is brighter, not just louder: the mic hears more of the top (a soft one rounder)
+    if (! sampled && lpHzBase < 19000.0f)
+    {
+        const float hz = juce::jlimit (400.0f, 19500.0f, lpHzBase * (0.55f + 0.65f * vel) * H.jitter (0.06f));
+        lpCoef = (float) (1.0 - std::exp (-twoPi * hz / sr));
+    }
     lastHit = at;
     glide = juce::jmax (glide, glideAmount * vel * vel * H.jitter (0.1f));
     glideCountdown = 0;
 
-    auto strike = [&] (double width, float edge)   // edge: how much of the hit is away from the usual spot
+    auto strike = [&] (double width, float edge)   // edge: how far hits wander from the usual spot
     {
-        edge = clamp01 (edge * H.jitter (0.5f));
+        if (numHead > 0 && ! sampled)
+        {
+            // where this one lands: around the drum's usual spot, softer ones a little further out
+            const float u = (H.next() + H.next() + H.next()) / 1.5f - 1.0f;        // ~ -1 .. 1, peaked
+            const float r = hitCentre + hitSpread * (0.5f + edge) * u + 0.06f * (1.0f - vel);
+            const float theta = juce::MathConstants<float>::twoPi * H.next();
+            placeHit (std::abs (r), theta);
+            addPulse (at, width * wmul, 0.0f, 0.0f, amp);
+            return;
+        }
+        edge = clamp01 (edge * (sampled ? 1.0f : H.jitter (0.5f)));
         addPulse (at, width * wmul, amp * (1.0f - edge), amp * edge);
     };
 
@@ -703,7 +775,7 @@ void AcousticDrum::renderChunk (float* out, int n) noexcept
     for (int k = 0; k < n; ++k, now += 1.0)
     {
         // --- the force of the stick
-        float xa = 0.0f, xb = 0.0f;
+        float xa = 0.0f, xb = 0.0f, xc = 0.0f;
         for (int i = 0; i < numPulses;)
         {
             auto& p = pulses[(size_t) i];
@@ -718,6 +790,7 @@ void AcousticDrum::renderChunk (float* out, int n) noexcept
                 const float f = (float) ((1.0 - std::cos (twoPi * tau / p.width)) / p.width);
                 xa += p.a * f;
                 xb += p.b * f;
+                xc += p.c * f;
             }
             ++i;
         }
@@ -730,11 +803,11 @@ void AcousticDrum::renderChunk (float* out, int n) noexcept
         }
 
         float yl = 0.0f, yh = 0.0f;
-        if (xa != 0.0f || xb != 0.0f)
+        if (xa != 0.0f || xb != 0.0f || xc != 0.0f)
         {
             for (int i = 0; i < numModes; ++i)
             {
-                const float nr = pr[i] * re[i] - pi[i] * im[i] + bA[i] * xa + bB[i] * xb;
+                const float nr = pr[i] * re[i] - pi[i] * im[i] + bA[i] * xa + bB[i] * xb + bC[i] * xc;
                 const float ni = pr[i] * im[i] + pi[i] * re[i];
                 re[i] = nr; im[i] = ni;
                 if (i < nLow) yl += ni; else yh += ni;

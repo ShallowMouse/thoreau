@@ -832,6 +832,128 @@ static void testTriggerRealHits()
     }
 }
 
+//==============================================================================
+// [9] Realism: no two hits alike, harder = brighter, the snare buzzes along, the mics bleed
+static std::vector<double> bandSpectrum (const std::vector<float>& x)
+{
+    // energy in third-octave bands, 80 Hz - 12 kHz (dB), first 8192 samples (Hann)
+    const int N = 8192;
+    juce::dsp::FFT fft (13);
+    std::vector<float> buf ((size_t) N * 2, 0.0f);
+    for (int i = 0; i < N && i < (int) x.size(); ++i)
+        buf[(size_t) i] = x[(size_t) i] * (float) (0.5 - 0.5 * std::cos (2 * juce::MathConstants<double>::pi * i / N));
+    fft.performFrequencyOnlyForwardTransform (buf.data());
+    std::vector<double> bands;
+    for (double lo = 80.0; lo < 12000.0; lo *= std::pow (2.0, 1.0 / 3.0))
+    {
+        double e = 1e-12;
+        for (int b = (int) (lo * N / kSR); b < (int) (lo * 1.26 * N / kSR) + 1 && b < N / 2; ++b) e += (double) buf[(size_t) b] * buf[(size_t) b];
+        bands.push_back (10.0 * std::log10 (e));
+    }
+    return bands;
+}
+
+static double centroidOf (const std::vector<float>& x)
+{
+    const int N = 8192;
+    juce::dsp::FFT fft (13);
+    std::vector<float> buf ((size_t) N * 2, 0.0f);
+    for (int i = 0; i < N && i < (int) x.size(); ++i) buf[(size_t) i] = x[(size_t) i];
+    fft.performFrequencyOnlyForwardTransform (buf.data());
+    double c = 0, a = 0;
+    for (int b = 1; b < N / 2; ++b) { const double p = (double) buf[(size_t) b] * buf[(size_t) b]; c += p * b * kSR / N; a += p; }
+    return c / juce::jmax (1e-30, a);
+}
+
+static void testRealism()
+{
+    std::printf ("[9] realism: no two hits alike, harder = brighter, snare buzz, mic bleed\n");
+    auto hit = [] (const DrumModel& m, float vel, uint32_t seed)
+    {
+        AcousticDrum d; d.prepare (kSR);
+        d.start (m, {}, vel, 0.0, seed);
+        std::vector<float> x (8192, 0.0f);
+        d.render (x.data(), 8192);
+        return x;
+    };
+    double leastVar = 1e9, mostMachineVar = 0, leastBright = 1e9;
+    int drums = 0;
+    for (auto& kit : kits())
+    {
+        if (kit.slots[0].model.kind == Kind::analog) continue;
+        for (int t = 0; t < kTracks; ++t)
+        {
+            const auto& m = kit.slots[(size_t) t].model;
+            if (! (m.kind == Kind::kick || m.kind == Kind::snare || m.kind == Kind::tom)) continue;
+            // the same velocity, eight times: how different are they (mean band difference, dB)?
+            std::vector<std::vector<double>> sp;
+            for (uint32_t s = 0; s < 8; ++s) sp.push_back (bandSpectrum (hit (m, 0.8f, 1000u + s * 7919u)));
+            double diff = 0; int n = 0;
+            for (size_t i = 0; i < sp.size(); ++i)
+                for (size_t j = i + 1; j < sp.size(); ++j)
+                    for (size_t b = 0; b < sp[i].size(); ++b) { diff += std::abs (sp[i][b] - sp[j][b]); ++n; }
+            diff /= n;
+            const auto name = kit.name + " " + kit.slots[(size_t) t].name;
+            if (m.machine > 0.0f)
+            {
+                mostMachineVar = juce::jmax (mostMachineVar, diff);
+                CHECK (diff < 0.01, "%s: a drum machine's sample changed hit to hit (%.2f dB)", name.toRawUTF8(), diff);
+                continue;
+            }
+            leastVar = juce::jmin (leastVar, diff);
+            CHECK (diff > 0.5, "%s: hits too alike (%.2f dB apart)", name.toRawUTF8(), diff);
+            CHECK (diff < 6.0, "%s: hits wildly different (%.2f dB apart)", name.toRawUTF8(), diff);
+            // harder is brighter
+            double hard = 0, soft = 0;
+            for (uint32_t s = 0; s < 4; ++s) { hard += centroidOf (hit (m, 1.0f, 50u + s)); soft += centroidOf (hit (m, 0.3f, 50u + s)); }
+            leastBright = juce::jmin (leastBright, hard / soft);
+            CHECK (hard > soft * 1.05, "%s: a hard hit isn't brighter than a soft one (%.0f vs %.0f Hz)", name.toRawUTF8(), hard / 4, soft / 4);
+            ++drums;
+        }
+    }
+    std::printf ("    %d drums: hits differ by >= %.2f dB (drum machines %.3f); hard/soft brightness >= x%.2f\n",
+                 drums, leastVar, mostMachineVar, leastBright);
+
+    // the engine: a kick alone makes the snare's wires buzz; the snare's mic hears the hats
+    const int k = defaultKit();
+    Project rp; rp.setKit (k);
+    const auto roles = kitRoles (rp);
+    const int kick = roles.find (Role::kick), snare = roles.find (Role::snare), hat = roles.find (Role::hatClosed);
+    auto run = [&] (int drum, std::function<void (Project&)> tweak)
+    {
+        Project pr; pr.setKit (k);
+        for (auto& p : pr.patterns) p.clear();
+        pr.patterns[0].length = 16; pr.patterns[0].stepsPerBeat = 4;
+        for (int i = 0; i < 16; i += 4) pr.patterns[0].steps[(size_t) drum][(size_t) i] = 3;
+        pr.setSong ({ { 0, 1 } });
+        tweak (pr);
+        DrumEngine e (pr); e.prepare (kSR, 512, 0); e.kitChanged(); e.setPlayMode (PlayMode::song); e.play();
+        juce::AudioBuffer<float> out (2, 512);
+        std::vector<float> all;
+        for (int b = 0; b < (int) (kSR * 2.0) / 512; ++b)
+        {
+            e.process (out.getArrayOfWritePointers(), 2, 512);
+            for (int i = 0; i < 512; ++i) all.push_back (out.getSample (0, i) + out.getSample (1, i));
+        }
+        return all;
+    };
+    auto diffEnergy = [] (const std::vector<float>& a, const std::vector<float>& b)
+    {
+        double d = 0, e = 0;
+        for (size_t i = 0; i < a.size(); ++i) { d += (double) (a[i] - b[i]) * (a[i] - b[i]); e += (double) a[i] * a[i]; }
+        return 10.0 * std::log10 (juce::jmax (1e-30, d) / juce::jmax (1e-30, e));
+    };
+    const auto withBuzz = run (kick, [] (Project&) {});
+    const auto noBuzz = run (kick, [&] (Project& p) { p.tracks[(size_t) snare].mute = true; });
+    const double buzz = diffEnergy (withBuzz, noBuzz);
+    CHECK (buzz > -45.0 && buzz < -10.0, "the snare's buzz under the kick: %.1f dB (want a little)", buzz);
+    const auto hats = run (hat, [] (Project&) {});
+    const auto hatsNoSnareMic = run (hat, [&] (Project& p) { p.tracks[(size_t) snare].levelDb = -60.0f; });
+    const double bleed = diffEnergy (hats, hatsNoSnareMic);
+    CHECK (bleed > -40.0 && bleed < -6.0, "the hats in the snare mic: %.1f dB (want some)", bleed);
+    std::printf ("    snare buzz under the kick %.1f dB; hats in the snare mic %.1f dB (of the whole)\n", buzz, bleed);
+}
+
 int main()
 {
     // (FULLER_BENCH: time FULLER idling, a few seconds of blocks of 128)
@@ -924,6 +1046,12 @@ int main()
         std::printf (failures == 0 ? "\nALL TESTS PASSED\n" : "\n%d FAILURE(S)\n", failures);
         return failures == 0 ? 0 : 1;
     }
+    if (juce::SystemStats::getEnvironmentVariable ("THOREAU_ONLY_REAL", {}).isNotEmpty())
+    {
+        testRealism();
+        std::printf (failures == 0 ? "\nALL TESTS PASSED\n" : "\n%d FAILURE(S)\n", failures);
+        return failures == 0 ? 0 : 1;
+    }
     if (juce::SystemStats::getEnvironmentVariable ("THOREAU_ONLY_SYNC", {}).isNotEmpty())
     {
        #if THOREAU_HAVE_HAWTHORNE
@@ -938,6 +1066,7 @@ int main()
     testKitPieces();
     testKitRoomsAndBus();
     testHats();
+    testRealism();
     testTriggers();
     testTriggerRealHits();
     testFeelAndKits();

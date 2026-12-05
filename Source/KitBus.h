@@ -37,7 +37,7 @@ public:
     /** Audio thread. tracks: kTracks mono signals (after their level); n <= maxBlockSize.
         Writes the stereo mix and the stems for Hawthorne. */
     void process (const float* const* tracks, const std::array<Send, kTracks>& sends, const MixLevels&,
-                  float* mixL, float* mixR, int n) noexcept;
+                  float* mixL, float* mixR, int n, const float* const* closeMics = nullptr) noexcept;
     /** Has overhead and room mics (an acoustic kit; a drum machine has none). */
     static bool hasMics (int kitIndex) { return kitAt (kitIndex).acoustic; }
 

@@ -196,8 +196,9 @@ void KitBus::configure (const KitDef& k) noexcept
 
 //==============================================================================
 void KitBus::process (const float* const* tracks, const std::array<Send, kTracks>& sends, const MixLevels& ml,
-                      float* L, float* R, int n) noexcept
+                      float* L, float* R, int n, const float* const* closeMics) noexcept
 {
+    if (closeMics == nullptr) closeMics = tracks;      // (the close mics: the drum, and what they hear of the rest)
     n = juce::jmin (n, maxBlock);
     const int k = kitIndex.load (std::memory_order_relaxed);
     const auto& kit = kitAt (k);
@@ -228,8 +229,8 @@ void KitBus::process (const float* const* tracks, const std::array<Send, kTracks
         const float a = (s.pan + 1.0f) * juce::MathConstants<float>::pi * 0.25f;          // constant power
         if (s.close > 0.0f && s.mix > 0.0f)
         {
-            juce::FloatVectorOperations::addWithMultiply (L, x, std::cos (a) * s.close * closeG * s.mix, n);
-            juce::FloatVectorOperations::addWithMultiply (R, x, std::sin (a) * s.close * closeG * s.mix, n);
+            juce::FloatVectorOperations::addWithMultiply (L, closeMics[t], std::cos (a) * s.close * closeG * s.mix, n);
+            juce::FloatVectorOperations::addWithMultiply (R, closeMics[t], std::sin (a) * s.close * closeG * s.mix, n);
         }
         if (useOh && s.oh > 0.0f)
         {

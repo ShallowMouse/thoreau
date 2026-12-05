@@ -31,6 +31,11 @@ public:
     void start (const DrumModel&, const VoiceParams&, float velocity, double onset, uint32_t seed) noexcept;
     /** Another hit on the same drum (it keeps ringing). onset >= 0. */
     void excite (float velocity, double onset, uint32_t seed) noexcept;
+    /** Set up the drum without hitting it (so another drum can make it ring in sympathy). */
+    void prime (const DrumModel&, const VoiceParams&) noexcept;
+    /** Another drum in the kit was hit: the air and the stand shake this one a little (a snare's
+        wires buzz when the toms or kick are hit). level ~ 0..1 of a hit. */
+    void sympathy (float level, double onset) noexcept;
     /** Grab it (cymbal choke, hi-hat closing): it dies away over `seconds` from `at` samples in. */
     void choke (double at, double seconds) noexcept;
 
@@ -61,13 +66,15 @@ private:
         }
     };
 
-    struct Pulse { double at = 0, width = 1; float a = 0, b = 0; };               // force pulse into streams A / B
+    struct Pulse { double at = 0, width = 1; float a = 0, b = 0, c = 0; };       // force pulse into streams A / B / C
     struct Burst { double at = 0; float amp = 0, kd = 0, ka = 1, d = 0, att = 0; int filter = 0; bool started = false; };
 
     void setupMembrane (float f0, float ring, float damp, float bright, float radiusA, float radiusB, int count, float stretch);
     void addMode (double hz, double t60, float bA, float bB, bool high = false) noexcept;
     void setupMetal (float fLow, float fHigh, int count, float slope, float ring1k, float decayExp, float swellHz, uint32_t layoutSeed);
-    void addPulse (double at, double widthSeconds, float a, float b) noexcept;
+    void addPulse (double at, double widthSeconds, float a, float b, float c = 0.0f) noexcept;
+    /** This hit lands at radius r (fraction), angle theta (relative to the mic): stream C's weights. */
+    void placeHit (float r, float theta) noexcept;
     void addBurst (double at, float amp, double decaySeconds, double attackSeconds, int filter) noexcept;
     void updateGlide() noexcept;
     float nextRandom() noexcept { rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5; return (float) (rng & 0xffffff) / 16777216.0f; }
@@ -84,7 +91,13 @@ private:
 
     // modes (structure of arrays)
     int numModes = 0, numHigh = 0;               // modes [numModes - numHigh, numModes) are the "wash" group
-    alignas(16) float re[maxModes] {}, im[maxModes] {}, pr[maxModes] {}, pi[maxModes] {}, bA[maxModes] {}, bB[maxModes] {};
+    alignas(16) float re[maxModes] {}, im[maxModes] {}, pr[maxModes] {}, pi[maxModes] {}, bA[maxModes] {}, bB[maxModes] {}, bC[maxModes] {};
+    // drum heads: each mode's shape (Bessel order and zero) and its radiation x tone weight, so a
+    // hit can be placed anywhere on the head (stream C: where this hit actually landed)
+    int numHead = 0;
+    uint8_t headM[maxModes] {};
+    float headJ[maxModes] {}, headW[maxModes] {};
+    float hitCentre = 0.15f, hitSpread = 0.1f;   // where hits land on this drum (fraction of the radius)
     float w0[maxModes] {}, r0[maxModes] {};
     int numGlide = 0;                             // the first numGlide modes bend with head tension
     float glide = 0, glideCoef = 0, glideAmount = 0;
@@ -124,6 +137,8 @@ private:
 
     // output
     float outGain = 1, lp = 0, lpCoef = 1, hpState = 0, hpCoef = 0;
+    float lpHzBase = 20000.0f;                   // the drum's own top; each hit opens it by how hard it is
+    float lpTarget = 1.0f, lpGlide = 0.0f;
     float chokeGain = 1, chokeCoef = 1;
     double chokeAt = -1.0;
     // a drum machine's sample playback: 8-bit companded DAC at its own rate, then its output filter

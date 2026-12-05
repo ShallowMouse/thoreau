@@ -228,6 +228,16 @@ private:
     std::array<KitBus::Send, kTracks> sends;
     uint32_t hitCount = 1;
     juce::AudioBuffer<float> trackBuf, mixBuf, netBuf;
+    // each close mic hears the rest of the kit a little (bleed): what it hears, by the kit's roles
+    juce::AudioBuffer<float> closeBuf, bleedBuf;
+    std::array<std::array<float, kTracks>, kTracks> bleedGain {};   // [mic][drum]
+    std::array<std::array<float, 128>, kTracks> bleedLine {};
+    std::array<float, kTracks> bleedLp {};
+    int bleedWrite = 0, bleedDelay = 48;
+    float bleedCoef = 0.5f;
+    std::atomic<bool> bleedOn { false };
+    void setupBleed() noexcept;
+    void addBleed (int n) noexcept;
     std::vector<const float*> netPtrs;
     std::atomic<double> sampleRate { 48000.0 };
     int maxBlock = 512;
@@ -270,7 +280,7 @@ private:
 
     // e-kit
     std::atomic<int> learning { -1 }, learnt { -1 };
-    std::atomic<int> hatClosed { -1 }, hatOpenPad { -1 }, hatPedalPad { -1 };   // (from the kit's roles)
+    std::atomic<int> hatClosed { -1 }, hatOpenPad { -1 }, hatPedalPad { -1 }, snarePad { -1 };   // (from the kit's roles)
     std::array<std::atomic<int>, kTracks> padRole {};      // (Role, as int)
     // where on the drum the e-kit says it was hit (Roland: CC 16 snare, CC 17 ride; 0 centre .. 1 edge; -1 never said)
     std::atomic<float> snarePos { -1.0f }, ridePos { -1.0f };

@@ -126,6 +126,10 @@ void DrumEngine::prepare (double sr, int maxBlockSize, int outputLatency)
         for (auto& d : tv.drums) d.prepare (sr);
     }
     trackBuf.setSize (kTracks, maxBlock);
+    closeBuf.setSize (kTracks, maxBlock);
+    bleedBuf.setSize (kTracks, maxBlock);
+    bleedDelay = juce::jlimit (1, 120, (int) (0.0011 * sr));             // ~35 cm away
+    bleedCoef = (float) (1.0 - std::exp (-juce::MathConstants<double>::twoPi * 5500.0 / sr));   // off-axis: duller
     mixBuf.setSize (2, maxBlock);
     bus.prepare (sr, maxBlock);
     if (bus.getKit() != project.kit.load()) bus.setKit (project.kit.load());
@@ -163,7 +167,86 @@ void DrumEngine::kitChanged()
     hatClosed = k.find (Role::hatClosed);
     hatOpenPad = k.find (Role::hatOpen);
     hatPedalPad = k.find (Role::hatPedal);
+    snarePad = k.find (Role::snare);
     for (int t = 0; t < kTracks; ++t) padRole[(size_t) t] = (int) k.role[(size_t) t];
+    setupBleed();
+}
+
+void DrumEngine::setupBleed() noexcept
+{
+    // how loud each drum is in each close mic (dB), by what they are: the snare mic is full of hats,
+    // the tom mics hear the snare and cymbals, the kick mic (inside the drum) hears little
+    const auto k = kitRoles (project);
+    enum G { kick, snare, hat, tom, cym, other };
+    auto group = [] (Role r)
+    {
+        switch (r)
+        {
+            case Role::kick: return kick;
+            case Role::snare: case Role::rimshot: case Role::sidestick: return snare;
+            case Role::hatClosed: case Role::hatOpen: case Role::hatPedal: return hat;
+            case Role::tom: return tom;
+            case Role::crash: case Role::ride: case Role::rideBell: case Role::china: case Role::splash: return cym;
+            default: return other;
+        }
+    };
+    //                         from: kick   snare  hat    tom    cym    other      (mic below)
+    static const float db[6][6] = { { -99,  -26,   -34,   -30,   -36,   -99 },    // kick
+                                    { -22,  -99,   -13,   -24,   -21,   -99 },    // snare
+                                    { -26,  -10,   -99,   -24,   -18,   -99 },    // hat
+                                    { -24,  -15,   -21,   -19,   -17,   -99 },    // tom
+                                    { -24,  -12,   -15,   -15,   -14,   -99 },    // cymbal
+                                    { -99,  -99,   -99,   -99,   -99,   -99 } };  // other
+    const bool mics = KitBus::hasMics (project.kit.load());
+    for (int m = 0; m < kTracks; ++m)
+        for (int d = 0; d < kTracks; ++d)
+        {
+            float g = 0.0f;
+            const auto& sm = project.slotFor (m).model;
+            const auto& sd = project.slotFor (d).model;
+            // (the same drum's other pads - a rimshot and its snare - are the same mic: no bleed)
+            const bool real = sm.kind != Kind::analog && sd.kind != Kind::analog && sm.machine <= 0.0f && sd.machine <= 0.0f;
+            const bool sameDrum = group (k.role[(size_t) m]) == group (k.role[(size_t) d]) && group (k.role[(size_t) m]) != tom && group (k.role[(size_t) m]) != cym;
+            if (mics && real && m != d && ! sameDrum)
+            {
+                const float v = db[group (k.role[(size_t) m])][group (k.role[(size_t) d])];
+                if (v > -90.0f) g = juce::Decibels::decibelsToGain (v);
+            }
+            bleedGain[(size_t) m][(size_t) d] = g;
+        }
+    bool any = false;
+    for (auto& row : bleedGain) for (float g : row) any = any || g > 0.0f;
+    bleedOn = any;
+}
+
+void DrumEngine::addBleed (int n) noexcept
+{
+    // close mics = the drum + the rest of the kit, a touch late and dull; the overheads and room
+    // hear the drums themselves (they're mics of their own)
+    const bool on = bleedOn.load (std::memory_order_relaxed);
+    for (int m = 0; m < kTracks; ++m)
+    {
+        float* c = closeBuf.getWritePointer (m);
+        juce::FloatVectorOperations::copy (c, trackBuf.getReadPointer (m), n);
+        if (! on) continue;
+        float* b = bleedBuf.getWritePointer (m);
+        juce::FloatVectorOperations::clear (b, n);
+        for (int d = 0; d < kTracks; ++d)
+            if (const float g = bleedGain[(size_t) m][(size_t) d]; g > 0.0f)
+                juce::FloatVectorOperations::addWithMultiply (b, trackBuf.getReadPointer (d), g, n);
+        auto& line = bleedLine[(size_t) m];
+        float lp = bleedLp[(size_t) m];
+        int w = bleedWrite;
+        for (int i = 0; i < n; ++i)
+        {
+            line[(size_t) w] = b[i];
+            lp += (line[(size_t) ((w - bleedDelay + 128) & 127)] - lp) * bleedCoef;
+            c[i] += lp;
+            w = (w + 1) & 127;
+        }
+        bleedLp[(size_t) m] = std::abs (lp) < 1.0e-20f ? 0.0f : lp;
+    }
+    bleedWrite = (bleedWrite + n) & 127;
 }
 
 void DrumEngine::handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage& m)
@@ -237,6 +320,34 @@ void DrumEngine::trigger (int track, float velocity, double onset, float decaySc
             auto& fresh = tv.drums[(size_t) tv.cur];
             if (fresh.isActive()) fresh.choke (at, 0.03);   // the one before last: let go
             fresh.start (slot.model, params, velocity, onset, seed);
+        }
+
+        // the snare's wires answer the kick and the toms (they buzz along, as on a real kit)
+        const int sn = snarePad.load (std::memory_order_relaxed);
+        if ((slot.model.kind == Kind::kick || slot.model.kind == Kind::tom) && slot.model.machine <= 0.0f
+             && juce::isPositiveAndBelow (sn, kTracks) && sn != track)
+        {
+            const auto& ss = project.slotFor (sn);
+            if (ss.model.kind == Kind::snare && ss.model.machine <= 0.0f && project.tracks[(size_t) sn].sample.load() == nullptr)
+            {
+                float level = 0.0f;
+                if (slot.model.kind == Kind::kick)
+                    level = 0.22f * velocity;
+                else
+                {
+                    const float apart = std::abs (std::log2 (juce::jmax (1.0f, slot.model.pitch) / juce::jmax (1.0f, ss.model.pitch)));
+                    level = 0.4f * velocity * std::exp (-1.5f * apart);
+                }
+                auto& sv = voices[(size_t) sn];
+                auto& sd = sv.drums[(size_t) sv.cur];
+                const auto sp = project.tracks[(size_t) sn].voiceParams();
+                if (! (sd.isActive() && ! sd.isChoked() && sd.matches (ss.model, sp)))
+                {
+                    if (sd.isActive()) { sv.cur ^= 1; }
+                    sv.drums[(size_t) sv.cur].prime (ss.model, sp);
+                }
+                sv.drums[(size_t) sv.cur].sympathy (level, at + 0.0005 * sampleRate.load());
+            }
         }
     }
 
@@ -655,10 +766,15 @@ void DrumEngine::renderChunk (float* const* outputs, int numOutputs, int start, 
         anySound = juce::FloatVectorOperations::findMaximum (trackPtrs[(size_t) t], n) > 1.0e-6f
                 || juce::FloatVectorOperations::findMinimum (trackPtrs[(size_t) t], n) < -1.0e-6f;
     quietSamples = anySound ? 0 : quietSamples + n;
+    addBleed (n);
     if (quietSamples > (juce::int64) (sampleRate.load (std::memory_order_relaxed) * 8.0))
         bus.silence (mixBuf.getWritePointer (0), mixBuf.getWritePointer (1), n);
     else
-        bus.process (trackPtrs.data(), sends, ml, mixBuf.getWritePointer (0), mixBuf.getWritePointer (1), n);
+    {
+        std::array<const float*, kTracks> closePtrs {};
+        for (int t = 0; t < kTracks; ++t) closePtrs[(size_t) t] = closeBuf.getReadPointer (t);
+        bus.process (trackPtrs.data(), sends, ml, mixBuf.getWritePointer (0), mixBuf.getWritePointer (1), n, closePtrs.data());
+    }
     {
         auto stemPeak = [n] (const float* a, const float* b)
         {
@@ -699,7 +815,7 @@ void DrumEngine::renderChunk (float* const* outputs, int numOutputs, int start, 
     if (melville::isHosted() && numOutputs >= 2 + kTracks + 4)
     {
         auto put = [&] (int o, const float* src) { if (outputs[o] != nullptr && src != nullptr) juce::FloatVectorOperations::copy (outputs[o] + start, src, n); };
-        for (int t = 0; t < kTracks; ++t) put (2 + t, trackBuf.getReadPointer (t));
+        for (int t = 0; t < kTracks; ++t) put (2 + t, closeBuf.getReadPointer (t));
         put (2 + kTracks,     bus.overheadStem (0));
         put (2 + kTracks + 1, bus.overheadStem (1));
         put (2 + kTracks + 2, bus.roomStem (0));
@@ -714,7 +830,7 @@ void DrumEngine::renderChunk (float* const* outputs, int numOutputs, int start, 
         if (nc >= 2 + kTracks + 4)
         {
             for (int t = 0; t < kTracks; ++t)
-                netPtrs[(size_t) (2 + t)] = trackBuf.getReadPointer (t);
+                netPtrs[(size_t) (2 + t)] = closeBuf.getReadPointer (t);
             netPtrs[(size_t) (2 + kTracks)]     = bus.overheadStem (0);
             netPtrs[(size_t) (2 + kTracks + 1)] = bus.overheadStem (1);
             netPtrs[(size_t) (2 + kTracks + 2)] = bus.roomStem (0);

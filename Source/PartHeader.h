@@ -219,7 +219,7 @@ inline void drawBar (juce::Graphics& g, juce::Rectangle<int> bar, juce::Colour p
 }
 
 enum class Icon { none, settings, folder, open, save, reset, update, help, fullScreen, exitFullScreen, keys, midi, library,
-                  sheet, routing, network, tempo, timecode, layout, machine, input, plus, power, tuner, list };
+                  sheet, routing, network, tempo, timecode, layout, machine, input, plus, power, tuner, list, meters };
 
 /** Line icons, all drawn the same way (Hawthorne's style): a stroke of about 1/12 of the size. */
 inline void drawIcon (juce::Graphics& g, Icon icon, juce::Rectangle<float> area, juce::Colour c)
@@ -361,6 +361,11 @@ inline void drawIcon (juce::Graphics& g, Icon icon, juce::Rectangle<float> area,
             p.addCentredArc (P (0.5f, 0.74f).x, P (0.5f, 0.74f).y, s * 0.40f, s * 0.40f, 0.0f, -1.2f, 1.2f, true);
             g.strokePath (p, st);
             line (0.5f, 0.74f, 0.62f, 0.34f);
+            break;
+        case Icon::meters:          // a meter bridge: bargraphs of different heights over a base line
+            line (0.14f, 0.84f, 0.86f, 0.84f);
+            for (auto [x, top] : { std::pair (0.26f, 0.42f), std::pair (0.42f, 0.22f), std::pair (0.58f, 0.52f), std::pair (0.74f, 0.32f) })
+                line (x, 0.74f, x, top);
             break;
         case Icon::none: break;
     }
